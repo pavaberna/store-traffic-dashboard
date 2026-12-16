@@ -144,6 +144,36 @@ Copy-Item .env.example .env
 
 A függőségek pontos verziói a `requirements.txt` fájlban vannak rögzítve.
 
+### Helyi adatbázis
+
+PostgreSQL 16 Dockerben, a gép **5433**-as portján:
+
+```powershell
+docker run -d --name footfall-postgres -e POSTGRES_USER=footfall -e POSTGRES_PASSWORD=footfall -e POSTGRES_DB=footfall -p 5433:5432 -v footfall-pgdata:/var/lib/postgresql/data postgres:16-alpine
+docker exec footfall-postgres psql -U footfall -c "CREATE DATABASE footfall_test;"
+docker exec footfall-postgres psql -U footfall -c "CREATE DATABASE footfall_verify;"
+```
+
+Adatbázis-illesztő: `psycopg` 3 (a `requirements.txt` tartalmazza).
+
+### Adatbázis inicializálása
+
+```powershell
+python -m backend.db.init_db --seed
+```
+
+Létrehozza a sémát (`Base.metadata.create_all`), és betölti a három fiktív demóboltot az eszközeikkel. Többször is futtatható; a már meglévő boltokat kihagyja.
+
+**Adatmodell:**
+
+```
+store 1─N device 1─N traffic_record 1─N traffic_demographic
+store 1─N import_run 1─N traffic_record
+maintenance_probe
+```
+
+A `traffic_record` táblában a `(device_id, slot_start)` pár egyedi; erre épül az ismételhető (idempotens) import.
+
 ### Beállítások
 
 Minden környezetfüggő beállítás környezeti változóból érkezik:
