@@ -1,0 +1,25 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# --- Virtuális környezet ---
+venv/
+.venv/
+
+# --- Titkok és helyi beállítások (soha nem kerülhetnek a Gitbe) ---
+.env
+.streamlit/secrets.toml
+maintenance.toml
+
+# --- A karbantartó vezérlő tartós helyi adatai (mentések, állapot, naplók) ---
+maintenance_data/
+
+# --- IDE ---
+.idea/
+.vscode/
+
+# --- Privát tervezési dokumentumok (nem részei a leadásnak) ---
+SPEC.md
+Multi_paradigmas_programozasi_nyelvek_gyakorlat_python-beadando_2026.pdf
