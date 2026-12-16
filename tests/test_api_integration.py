@@ -8,6 +8,7 @@ Elvárt létszám kézzel: 5, 8, 10, 4 → ok, warning, critical, ok; riasztás 
 from collections.abc import Callable
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -99,6 +100,28 @@ def test_capacity_change_changes_alerts(make_client: Callable, test_store: Store
     body = client.get(f"/api/stores/{test_store.id}/occupancy", params={"date": DAY}).json()
     assert body["warn_threshold"] == 16
     assert body["alerts"] == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"opening_time": "13:01:50.327Z"}, id="nem_kerek_idopont"),
+        pytest.param({"closing_time": "09:00"}, id="zaras_nyitas_elott"),
+        pytest.param({"capacity": 0}, id="nulla_kapacitas"),
+        pytest.param({"warn_ratio": 1.5}, id="hibas_arany"),
+    ],
+)
+def test_invalid_store_update_is_rejected(
+    make_client: Callable, test_store: Store, changes: dict
+) -> None:
+    """Hibás boltbeállításra 422, és a bolt változatlan marad."""
+    client: TestClient = make_client(camera_ok)
+
+    response = client.patch(f"/api/stores/{test_store.id}", json=changes)
+
+    assert response.status_code == 422
+    stores = client.get("/api/stores").json()
+    assert (stores[0]["capacity"], stores[0]["opening_time"]) == (10, "10:00:00")
 
 
 def test_camera_outage_returns_502_and_records_failure(
