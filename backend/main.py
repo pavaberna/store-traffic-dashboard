@@ -4,11 +4,17 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 
+from backend.api.imports import router as imports_router
+from backend.api.stores import router as stores_router
+from backend.api.traffic import router as traffic_router
 from backend.config import get_settings
 from backend.logging_config import setup_logging
+from backend.services.errors import CounterUnavailableError, NotFoundError
 from backend.simulator.router import router as simulator_router
 
 logger = logging.getLogger("footfall.api")
@@ -25,7 +31,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="FootfallWatch API", version=get_settings().app_version, lifespan=lifespan)
+app.include_router(stores_router)
+app.include_router(imports_router)
+app.include_router(traffic_router)
 app.include_router(simulator_router)
+
+
+@app.exception_handler(NotFoundError)
+async def handle_not_found(request: Request, exc: NotFoundError) -> JSONResponse:
+    """Nem létező erőforrás → 404."""
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(ValueError)
+async def handle_value_error(request: Request, exc: ValueError) -> JSONResponse:
+    """Szabályt sértő bemenet → 422."""
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+
+@app.exception_handler(CounterUnavailableError)
+async def handle_counter_unavailable(
+    request: Request, exc: CounterUnavailableError
+) -> JSONResponse:
+    """A kamerarendszer nem érhető el → 502."""
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+
+@app.exception_handler(SQLAlchemyError)
+async def handle_database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+    """Adatbázishiba → 500, belső részletek nélkül."""
+    logger.error("Adatbázishiba: %s %s – %s", request.method, request.url.path, type(exc).__name__)
+    return JSONResponse(status_code=500, content={"detail": "Adatbázishiba történt"})
 
 
 class HealthOut(BaseModel):

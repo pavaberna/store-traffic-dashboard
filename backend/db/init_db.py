@@ -1,7 +1,8 @@
-"""Séma létrehozása és demóboltok betöltése: python -m backend.db.init_db [--seed]."""
+"""Séma, demóboltok és korábbi napok betöltése: python -m backend.db.init_db [--seed] [--days N]."""
 
 import argparse
 import logging
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import Engine, select
@@ -12,7 +13,9 @@ from backend.db.base import Base
 from backend.db.models import Device, Store
 from backend.db.session import get_engine
 from backend.logging_config import setup_logging
+from backend.repositories.traffic import upsert_readings
 from backend.simulator.catalog import STORES
+from backend.simulator.generator import generate_day
 
 logger = logging.getLogger("footfall.db")
 
@@ -43,13 +46,33 @@ def seed_stores(session: Session) -> int:
     return len(new_stores)
 
 
+def seed_history(session: Session, days: int, today: date, seed: int, anomaly_rate: float) -> int:
+    """Az utolsó ``days`` nap szimulált adatainak betöltése a generátor közvetlen hívásával."""
+    devices = {d.code: d.id for d in session.scalars(select(Device))}
+    now = datetime.now(UTC)
+    inserted = 0
+    for store in STORES:
+        for device in store.devices:
+            if device.code not in devices:
+                continue
+            for offset in range(days, 0, -1):
+                readings = generate_day(
+                    store, device, today - timedelta(days=offset), seed, anomaly_rate
+                )
+                counts = upsert_readings(session, devices[device.code], readings, None, now)
+                inserted += counts.inserted
+    return inserted
+
+
 def main() -> None:
     """Parancssori belépési pont."""
     parser = argparse.ArgumentParser(description="FootfallWatch adatbázis inicializálása")
     parser.add_argument("--seed", action="store_true", help="demóboltok betöltése")
+    parser.add_argument("--days", type=int, default=0, help="ennyi korábbi nap adatainak betöltése")
     args = parser.parse_args()
 
-    setup_logging(get_settings().log_level)
+    settings = get_settings()
+    setup_logging(settings.log_level)
     engine = get_engine()
     create_schema(engine)
     logger.info("A séma kész")
@@ -58,6 +81,13 @@ def main() -> None:
         with Session(engine) as session, session.begin():
             added = seed_stores(session)
         logger.info("Betöltött új boltok száma: %d", added)
+
+    if args.days > 0:
+        with Session(engine) as session, session.begin():
+            inserted = seed_history(
+                session, args.days, date.today(), settings.sim_seed, settings.sim_anomaly_rate
+            )
+        logger.info("Betöltött új sávok száma (%d nap): %d", args.days, inserted)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,25 @@
-"""Sávok összevonása és kiegészítése."""
+"""Sávok összevonása, kiegészítése és időszakos összesítése."""
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import chain, groupby
 from operator import attrgetter
+from typing import Literal
+from zoneinfo import ZoneInfo
 
 from backend.domain.types import SLOT, SlotCount
+
+Granularity = Literal["hour", "day"]
+
+
+@dataclass(frozen=True)
+class TrafficBucket:
+    """Egy óra vagy egy nap összesített forgalma, a bolt helyi idejében."""
+
+    start: datetime
+    entries: int
+    exits: int
 
 
 def merge_devices(device_series: Iterable[Iterable[SlotCount]]) -> tuple[SlotCount, ...]:
@@ -32,3 +46,26 @@ def fill_missing_slots(
     count = int((end - start) / SLOT)
     moments = (start + i * SLOT for i in range(count))
     return tuple(by_start.get(moment, SlotCount(moment, 0, 0)) for moment in moments)
+
+
+def bucket_start(moment: datetime, zone: ZoneInfo, granularity: Granularity) -> datetime:
+    """Az időpont órájának vagy napjának kezdete a helyi időzónában."""
+    local = moment.astimezone(zone).replace(minute=0, second=0, microsecond=0)
+    return local.replace(hour=0) if granularity == "day" else local
+
+
+def bucket_totals(
+    slots: Iterable[SlotCount], tz_name: str, granularity: Granularity
+) -> tuple[TrafficBucket, ...]:
+    """A sávok összesítése óránként vagy naponta, a bolt helyi idejében."""
+    zone = ZoneInfo(tz_name)
+    ordered = sorted(slots, key=attrgetter("slot_start"))
+    groups = groupby(ordered, key=lambda s: bucket_start(s.slot_start, zone, granularity))
+    return tuple(
+        TrafficBucket(
+            start=start,
+            entries=sum(s.entries for s in members),
+            exits=sum(s.exits for s in members),
+        )
+        for start, members in ((start, tuple(group)) for start, group in groups)
+    )

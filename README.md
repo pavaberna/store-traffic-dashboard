@@ -119,7 +119,31 @@ A véletlengenerátor kezdőértéke az eszközkódból, a dátumból és a `SIM
 
 **Adatvédelem:** a rendszer csak sávonként összesített számokat kezel (pl. „10:00–10:15, nő, 18–29 év: 3 fő”), egyénre visszavezethető adatot nem tárol.
 
-*Az adatút és a paradigmák leírása a következő verziókban kerül ide.*
+### Adatút
+
+Példa: „Adatok importálása” a felületen.
+
+1. A Streamlit-felület meghívja a `POST /api/imports` végpontot (bolt, dátumtól, dátumig).
+2. `api/imports.py` → `TrafficImportService.run_import()`.
+3. A szolgáltatás `import_run` rekordot nyit (`running`), majd kameránként meghívja a `CounterClient.fetch()`-et. Ez HTTP-n kéri le a sávokat a kamerarendszertől, 5 másodperces időkorláttal, és átmeneti hibánál legfeljebb 3-szor újrapróbálkozik.
+4. A `domain/validation.validate_readings()` tiszta függvény ellenőrzi az adatot (időzóna, 15 perces rács, nem negatív számok, a demográfia összege).
+5. A `repositories/traffic.upsert_readings()` idempotensen menti a sávokat: új → beszúrás, azonos → kihagyás, eltérő → frissítés, kézi → nem írja felül.
+6. Siker esetén commit és `succeeded` állapot. Hiba esetén rollback, és az import `failed` állapottal, külön tranzakcióban rögzül.
+7. Az API `ImportResult` választ ad (új, frissített és kihagyott sávok száma). A felület ezután a `GET /api/stores/{id}/occupancy` végponttal kéri le a telítettséget, amelyet a `TrafficQueryService` számol a `compute_occupancy` szabállyal.
+
+### Rétegek
+
+| Mappa | Felelősség |
+|---|---|
+| `backend/api/` | HTTP-végpontok |
+| `backend/schemas/` | kérés- és válaszmodellek (Pydantic) |
+| `backend/services/` | alkalmazási logika |
+| `backend/repositories/` | adatbázis-műveletek |
+| `backend/db/` | ORM-modellek, kapcsolat |
+| `backend/domain/` | tiszta számítások, I/O nélkül |
+| `backend/simulator/` | a szimulált kamerarendszer |
+
+*A paradigmák leírása a következő verziókban kerül ide.*
 
 ---
 
@@ -164,6 +188,12 @@ python -m backend.db.init_db --seed
 
 Létrehozza a sémát (`Base.metadata.create_all`), és betölti a három fiktív demóboltot az eszközeikkel. Többször is futtatható; a már meglévő boltokat kihagyja.
 
+Az utolsó 14 nap szimulált adatainak betöltése (a generátor közvetlen hívásával):
+
+```powershell
+python -m backend.db.init_db --seed --days 14
+```
+
 **Adatmodell:**
 
 ```
@@ -194,6 +224,20 @@ uvicorn backend.main:app --reload
 | http://localhost:8000/health | állapotellenőrzés |
 | http://localhost:8000/docs | interaktív API-dokumentáció |
 
+### API-végpontok
+
+| Metódus és útvonal | Leírás | Siker | Hibák |
+|---|---|---|---|
+| `GET /api/stores` | boltok a kameráikkal | 200 | – |
+| `PATCH /api/stores/{id}` | kapacitás, figyelmeztetési arány, nyitvatartás módosítása | 200 | 404, 422 |
+| `POST /api/imports` | kameraadatok importja egy boltra, napokra (max. 31 nap) | 201 | 404, 422, 502 |
+| `GET /api/imports?store_id=&limit=` | korábbi importok | 200 | – |
+| `GET /api/stores/{id}/occupancy?date=` | telítettség és riasztások egy napra | 200 | 404, 422 |
+| `GET /api/stores/{id}/traffic?date_from=&date_to=&granularity=` | napi vagy óránkénti forgalom (max. 93 nap) | 200 | 404, 422 |
+| `GET /api/stores/{id}/demographics?date_from=&date_to=` | belépők nem és korcsoport szerint | 200 | 404, 422 |
+
+Nem alkalmazási végpontok: `GET /health`, `/docs`, valamint a szimulátor (`GET /sim/devices/{kód}/counts`).
+
 ---
 
 ## 3. Karbantartás
@@ -207,6 +251,16 @@ uvicorn backend.main:app --reload
 ```powershell
 python -m pytest
 ```
+
+Az adatbázisos tesztekhez külön tesztadatbázis kell (`TEST_DATABASE_URL` a `.env`-ben, a helyi Docker-Postgres `footfall_test` adatbázisa). A tesztkörnyezet leáll, ha ez megegyezik a `DATABASE_URL`-lel. A séma a tesztfutás elején létrejön, a végén törlődik, és minden teszt üres táblákkal indul.
+
+| Fájl | Típus | Tartalom |
+|---|---|---|
+| `test_occupancy.py` | egység, paraméterezett | a szabály A–F esetei, a G hibás bemenetek, a függvény tisztasága |
+| `test_domain_helpers.py` | egység | összevonás, kiegészítés, időzóna-átváltás |
+| `test_simulator.py` | egység + API, paraméterezett | determinizmus, nyitvatartás, a demográfia összege, hibás kérések |
+| `test_counter_client.py` | egység, paraméterezett | újrapróbálkozás 5xx-nél, nincs újrapróbálkozás 4xx-nél, végső hiba |
+| `test_api_integration.py` | integráció | `TestClient` → valódi API és SQLAlchemy-kód → tesztadatbázis. Csak a kamerarendszer helyettesített (`httpx.MockTransport`). Ellenőrzi: import → sorok az adatbázisban → az ismételt import nem duplikál → a telítettség megegyezik a kézzel számolttal; a kapacitás módosítása; kamerahiba → 502 és `failed` import; 404 |
 
 ## 5. Tervezési döntések
 

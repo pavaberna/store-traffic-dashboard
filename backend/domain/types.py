@@ -27,3 +27,13 @@ class DemographicCount:
     gender: Gender
     age_band: str
     count: int
+
+
+@dataclass(frozen=True)
+class DeviceReading:
+    """Egy kamera egy sávja demográfiai bontással, ahogy az eszköz küldi."""
+
+    slot_start: datetime
+    entries: int
+    exits: int
+    demographics: tuple[DemographicCount, ...]

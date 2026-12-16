@@ -3,28 +3,17 @@
 import math
 import random
 from collections import Counter
-from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from backend.domain.timeutil import opening_hours_utc
-from backend.domain.types import AGE_BANDS, GENDERS, SLOT, DemographicCount
+from backend.domain.types import AGE_BANDS, GENDERS, SLOT, DemographicCount, DeviceReading
 from backend.simulator.catalog import DeviceSpec, StoreSpec
 
 WEEKDAY_FACTOR = {5: 1.3, 6: 0.7}
 FEMALE_SHARE = 0.55
 MAX_STAY_SLOTS = 4
-
-
-@dataclass(frozen=True)
-class SimSlot:
-    """Egy eszköz egy szimulált sávja demográfiai bontással."""
-
-    slot_start: datetime
-    entries: int
-    exits: int
-    demographics: tuple[DemographicCount, ...]
 
 
 def make_rng(seed: int, device_code: str, day: date) -> random.Random:
@@ -73,7 +62,7 @@ def draw_demographics(rng: random.Random, count: int, hour: int) -> tuple[Demogr
 
 def generate_day(
     store: StoreSpec, device: DeviceSpec, day: date, seed: int, anomaly_rate: float = 0.0
-) -> tuple[SimSlot, ...]:
+) -> tuple[DeviceReading, ...]:
     """Egy eszköz egy helyi napjának sávjai nyitástól zárásig; ugyanarra a napra mindig ugyanaz."""
     rng = make_rng(seed, device.code, day)
     open_utc, close_utc = opening_hours_utc(day, store.timezone, store.opening, store.closing)
@@ -96,7 +85,7 @@ def generate_day(
     anomalies = [rng.randint(3, 8) if rng.random() < anomaly_rate else 0 for _ in range(count)]
 
     return tuple(
-        SimSlot(
+        DeviceReading(
             slot_start=start,
             entries=entries[i],
             exits=exits[i] + anomalies[i],

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from itertools import pairwise
 
-from backend.domain.types import SlotCount
+from backend.domain.types import AGE_BANDS, GENDERS, DeviceReading, SlotCount
 
 
 def is_aware(moment: datetime) -> bool:
@@ -39,6 +39,27 @@ def validate_slots(slots: Sequence[SlotCount]) -> None:
             raise ValueError(
                 f"Az időpontok nem szigorúan növekvők vagy ismétlődnek: "
                 f"{previous.slot_start.isoformat()} után {current.slot_start.isoformat()}"
+            )
+
+
+def validate_readings(readings: Sequence[DeviceReading]) -> None:
+    """Kameraadatok ellenőrzése: a sávok érvényesek, a demográfia összege egyezik a belépőkkel."""
+    validate_slots([SlotCount(r.slot_start, r.entries, r.exits) for r in readings])
+    for reading in readings:
+        moment = reading.slot_start.isoformat()
+        for group in reading.demographics:
+            if group.gender not in GENDERS or group.age_band not in AGE_BANDS:
+                raise ValueError(
+                    f"Ismeretlen demográfiai csoport a(z) {moment} sávban: "
+                    f"{group.gender}/{group.age_band}"
+                )
+            if group.count < 0:
+                raise ValueError(f"Negatív demográfiai érték a(z) {moment} sávban")
+        total = sum(group.count for group in reading.demographics)
+        if total != reading.entries:
+            raise ValueError(
+                f"A demográfiai bontás összege ({total}) eltér a belépők számától "
+                f"({reading.entries}) a(z) {moment} sávban"
             )
 
 
