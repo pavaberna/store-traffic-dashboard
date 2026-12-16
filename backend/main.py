@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from backend.config import get_settings
 from backend.logging_config import setup_logging
+from backend.simulator.router import router as simulator_router
 
 logger = logging.getLogger("footfall.api")
 
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="FootfallWatch API", version=get_settings().app_version, lifespan=lifespan)
+app.include_router(simulator_router)
 
 
 class HealthOut(BaseModel):

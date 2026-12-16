@@ -34,7 +34,92 @@ A kiskereskedelmi boltok bejáratainál elhelyezett számlálók belépési és 
 | Adatbázis | PostgreSQL 16, SQLAlchemy ORM | Render |
 | Karbantartó vezérlő | Python, asyncio, APScheduler | helyi gép |
 
-*A feldolgozási szabály, az adatforrás, az adatút és a paradigmák leírása a következő verziókban kerül ide.*
+### Témaspecifikus szabály: telítettség és riasztás
+
+Helye: `backend/domain/occupancy.py`, függvénye: `compute_occupancy(slots, policy) -> OccupancyReport`.
+
+**Bemenet:**
+
+- egy bolt egy üzleti napjának 15 perces sávjai (belépők és kilépők, az összes bejárat összegezve),
+- a bolt kapacitása,
+- a figyelmeztetési arány (`warn_ratio`).
+
+**Számítás:**
+
+1. A bolt üresen nyit. Minden sávban: `bent = max(0, előző + belépők − kilépők)`.
+2. Ha a különbség 0 alá menne, a sáv `inconsistent` jelölést kap (szenzorhiba gyanúja).
+3. Szint:
+   - `critical`, ha `bent >= kapacitás`,
+   - `warning`, ha `bent >= ceil(kapacitás × warn_ratio)`,
+   - egyébként `ok`.
+4. Az egymást követő `warning`/`critical` sávok egy riasztási időszakká vonódnak össze. Az időszak szintje a benne előforduló legmagasabb szint, a vége az utolsó sáv vége.
+5. A hiányzó sávok 0/0-nak számítanak.
+
+**Kimenet:**
+
+- sávonként: létszám, szint, inkonzisztencia,
+- a riasztási időszakok,
+- a napi csúcs és az időpontja,
+- a záráskor bent maradt becsült létszám,
+- az inkonzisztens sávok száma.
+
+**Hibás bemenet** (`ValueError`):
+
+- nem pozitív kapacitás vagy `(0, 1]` tartományon kívüli arány,
+- negatív szám,
+- ismétlődő vagy nem növekvő időpont,
+- nem 15 perces rácsra eső vagy időzóna nélküli időpont.
+
+Üres bemenetre üres jelentést ad.
+
+**Korlátok:**
+
+- A becslés feltételezi, hogy a bolt üresen nyit, és minden be- és kilépés számlált bejáraton halad át.
+- A szenzorhibát csak a negatívba forduló becslésnél ismeri fel; a „túl kevés kilépést” nem tudja megkülönböztetni a valóban bent maradó vásárlóktól (erre utal a záráskori maradék).
+- A felbontás 15 perc, ezért a sávon belüli csúcs nem látszik.
+
+**Tesztesetek** (kapacitás 10, arány 0.8, küszöb 8; sávok 10:00-tól; `tests/fixtures/traffic_cases.py`):
+
+| Eset | Sávok (be, ki) | Létszám | Elvárt eredmény |
+|---|---|---|---|
+| A – normál | (5,0) (4,1) (3,1) (0,6) | 5, 8, 10, 4 | riasztás 10:15–10:45 critical, csúcs 10, maradék 4 |
+| B – határ alatt | (7,0) (0,7) | 7, 0 | nincs riasztás (7 < 8) |
+| C – pont a küszöbön | (8,0) (0,8) | 8, 0 | riasztás 10:00–10:15 warning |
+| D – szenzorhiba | (2,0) (0,5) (3,0) | 2, 0, 3 | 1 inkonzisztens sáv, nincs riasztás |
+| E – két riasztás | (9,0) (0,5) (6,0) | 9, 4, 10 | 10:00–10:15 warning; 10:30–10:45 critical |
+| F – üres | – | – | csúcs 0, nincs időpont |
+| G – hibás | kapacitás 0, negatív szám, duplikált vagy 10:07-es időpont | – | `ValueError` |
+
+### Adatforrás: szimulált okoskamerák
+
+A boltok bejáratain okoskamerák számolják a belépőket és a kilépőket, és a belépők nemét és korcsoportját is becsülik. A demóban valódi eszközök nincsenek, ezeket egy **determinisztikus szimulátor** helyettesíti (`backend/simulator/`).
+
+A szimulátor ugyanolyan HTTP-felületen ad adatot, mint egy valódi eszköz-gateway:
+
+```
+GET /sim/devices/{eszközkód}/counts?from=…&to=…
+```
+
+**Módszer** (`generator.generate_day`):
+
+- 15 perces sávok nyitástól zárásig,
+- napszak szerinti súlyok (reggeli, ebéd- és délutáni csúcs), szombaton ×1,3, vasárnap ×0,7,
+- a vásárlók 15–60 percet töltenek bent, és záráskor mindenki kilép,
+- ritkán szándékos szenzorhiba (kilépés-többlet).
+
+A véletlengenerátor kezdőértéke az eszközkódból, a dátumból és a `SIM_SEED` beállításból készül, ezért ugyanarra a napra mindig ugyanaz az adat jön ki.
+
+**Demóboltok** (fiktívek, `backend/simulator/catalog.py`):
+
+| Kód | Kapacitás | Figyelmeztetés | Nyitvatartás | Bejáratok |
+|---|---|---|---|---|
+| BP-CENTRUM | 60 | 80% | 07–21 | Főbejárat (70%), Oldalbejárat (30%) |
+| BP-PLAZA | 120 | 80% | 10–21 | Pláza-bejárat |
+| VIDEK-1 | 25 | 75% | 06–20 | Főbejárat |
+
+**Adatvédelem:** a rendszer csak sávonként összesített számokat kezel (pl. „10:00–10:15, nő, 18–29 év: 3 fő”), egyénre visszavezethető adatot nem tárol.
+
+*Az adatút és a paradigmák leírása a következő verziókban kerül ide.*
 
 ---
 
