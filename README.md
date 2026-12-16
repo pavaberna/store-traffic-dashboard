@@ -242,7 +242,32 @@ Nem alkalmazási végpontok: `GET /health`, `/docs`, valamint a szimulátor (`GE
 
 ## 3. Karbantartás
 
-*Kidolgozás alatt.*
+### Karbantartási mód (írástiltás)
+
+- **Bekapcsolás:** a `MAINTENANCE_MODE=true` környezeti változóval. A Renderen ez a szolgáltatás beállításai között van, ezért az újraindítást és az újratelepítést is túléli.
+- **Hatása:** a `MaintenanceGuard` middleware (`backend/api/maintenance_guard.py`) minden `/api` alatti írást (`POST`, `PUT`, `PATCH`, `DELETE`) **503**-mal és `Retry-After` fejléccel utasít el. Az olvasás működik. A middleware számolja a folyamatban lévő írásokat is.
+- A tiltást a backend végzi; a felületen letiltott gomb csak kényelmi funkció.
+
+### Belső végpontok
+
+Csak az `X-Maintenance-Token` fejléccel érhetők el (`MAINTENANCE_TOKEN`; az összevetés `secrets.compare_digest`-tel történik). Token nélkül vagy hibás tokennel a válasz **401**.
+
+| Végpont | Leírás |
+|---|---|
+| `GET /internal/maintenance/status` | karbantartási mód, futó írások és importok, adatbázis-elérhetőség |
+| `GET /internal/maintenance/fingerprint?reference_date=` | az adatbázis ujjlenyomata (lásd lent) |
+| `POST /internal/maintenance/probe` | próbasor írása és visszaolvasása, karbantartási módban is |
+
+### Ujjlenyomat
+
+A visszaállítás ellenőrzésére szolgál (`backend/domain/fingerprint.py`, `backend/services/fingerprint_service.py`):
+
+- táblánként a sorok száma és a primer kulcs szerint rendezett, kanonikus (időzónától független) tartalom SHA-256 lenyomata,
+- az árva rekordok száma kapcsolatonként (elvárt: 0),
+- az azonosítóképzés: a sorozatok következő értéke nagyobb-e a tábla legnagyobb `id`-jénél,
+- a telítettségi szabály eredményének lenyomata minden boltra, egy rögzített referencianapon.
+
+*A karbantartó vezérlő leírása kidolgozás alatt.*
 
 ## 4. Ellenőrzések
 

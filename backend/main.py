@@ -10,6 +10,8 @@ from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api.imports import router as imports_router
+from backend.api.internal import router as internal_router
+from backend.api.maintenance_guard import MaintenanceGuard
 from backend.api.stores import router as stores_router
 from backend.api.traffic import router as traffic_router
 from backend.config import get_settings
@@ -31,6 +33,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="FootfallWatch API", version=get_settings().app_version, lifespan=lifespan)
+
+maintenance_guard = MaintenanceGuard(is_enabled=lambda: get_settings().maintenance_mode)
+app.state.maintenance_guard = maintenance_guard
+app.middleware("http")(maintenance_guard)
+
+app.include_router(internal_router)
 app.include_router(stores_router)
 app.include_router(imports_router)
 app.include_router(traffic_router)
