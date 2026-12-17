@@ -273,7 +273,48 @@ Az oldalak között a felső menüsorral lehet váltani, a boltot a fejléc jobb
 | `GET /api/stores/{id}/data-range` | az első és az utolsó nap, amelyre van adat, és az utolsó mentett negyedóra vége (`data_until`) | 200 | 404 |
 | `GET /api/stores/{id}/demographics?date_from=&date_to=` | belépők nem és korcsoport szerint | 200 | 404, 422 |
 
-Nem alkalmazási végpontok: `GET /health`, `/docs`, valamint a szimulátor (`GET /sim/devices/{kód}/counts`).
+Nem alkalmazási végpontok: `GET /health`, `/docs` (a főcím `/` ide irányít), valamint a szimulátor (`GET /sim/devices/{kód}/counts`).
+
+### Felhős telepítés
+
+| Rész | Cím | Szolgáltatás |
+|---|---|---|
+| Felület | https://footfallwatch.streamlit.app | Streamlit Community Cloud, `frontend/app.py`, Python 3.14 |
+| Backend (API-leírás) | https://footfall-api-jv1r.onrender.com/docs | Render, Free Web Service, Frankfurt, Python 3.14 |
+| Adatbázis | csak a backend éri el | Render, Free PostgreSQL 16, Frankfurt |
+
+**Backend (Render Web Service):**
+- Build: `pip install -r requirements.txt`
+- Start: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
+- Health check: `/health`
+- Automatikus telepítés a `main` ágról. A `ci-hiba-bemutato` ág nincs telepítve.
+- Környezeti változók (a Render „Environment” felületén, a Gitben nincsenek):
+
+| Változó | Érték |
+|---|---|
+| `PYTHON_VERSION` | `3.14.6` |
+| `DATABASE_URL` | a Render-adatbázis belső (Internal) címe – titok |
+| `MAINTENANCE_TOKEN` | a Render által generált véletlen érték – titok |
+| `AUTO_IMPORT_ENABLED` | `true` |
+| `SIMULATOR_BASE_URL` | a szolgáltatás saját címe (a szimulátor ugyanebben a szolgáltatásban fut) |
+
+A Render `postgresql://…` alakú címet ad. A backend ezt a telepített psycopg 3 meghajtóhoz igazítja (`backend/db/session.py`, `normalize_url`).
+
+**Demóadat a felhős adatbázisba:** a saját gépről, a Render-adatbázis külső (External) címével. A cím így nem kerül a parancssori előzmények közé:
+
+```powershell
+$env:DATABASE_URL = Read-Host "External Database URL"
+python -m backend.db.init_db --seed --since 2026-07-01
+Remove-Item Env:DATABASE_URL
+```
+
+**Felület (Streamlit Community Cloud):** a Python-verzió és a titkok az app „Advanced settings” felületén vannak. A titkok között egyetlen sor szerepel: `API_BASE_URL = "https://footfall-api-jv1r.onrender.com"`. A felület a mai napot a bolt időzónája szerint számolja, nem a szerver órája szerint, mert a felhős szerverek UTC-ben járnak.
+
+**Üzemeltetési korlátok (ingyenes csomagok):**
+- A Render-szolgáltatás kb. 15 perc inaktivitás után elalszik, és az első kérésre kb. egy perc alatt ébred fel. A felület ezt jelzi.
+- Alvás alatt az automatikus import sem fut. Ébredéskor a pótló import behozza a kimaradt sávokat.
+- Az ingyenes Render-adatbázis 1 GB-os, és **30 nap után lejár**. Ennek kezelése a karbantartó program feladata (3. fejezet).
+- A Render ingyenes adatbázisáról nem készül automatikus mentés.
 
 ---
 
