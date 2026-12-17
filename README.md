@@ -325,6 +325,33 @@ Az adatbázisos tesztekhez külön tesztadatbázis kell (`TEST_DATABASE_URL` a `
 | `test_api_integration.py` | integráció | `TestClient` → valódi API és SQLAlchemy-kód → tesztadatbázis. Csak a kamerarendszer helyettesített (`httpx.MockTransport`). Ellenőrzi: import → sorok az adatbázisban → az ismételt import nem duplikál → a telítettség megegyezik a kézzel számolttal; a kapacitás módosítása; kamerahiba → 502 és `failed` import; 404; napi összefoglaló, adattartomány és heti bontás |
 | `test_auto_import.py` | egység + integráció, paraméterezett | nyitvatartás (zárás utáni fél óra is), a mai import bekerül és nem duplikál, zárt boltra nincs import, karbantartás alatt kimarad |
 
+### Folyamatos integráció (GitHub Actions)
+
+A `.github/workflows/ci.yml` minden `push`-ra és pull requestre lefut, Ubuntu-gépen, Python 3.14-gyel:
+
+1. eldobható PostgreSQL 16 szolgáltatás a teszteknek (`footfall_test`; a hozzáférése csak a futás idejére él, nem titok),
+2. a rögzített függőségek telepítése: `pip install -r requirements.txt`,
+3. kódstílus-ellenőrzés: `ruff check .`,
+4. a teljes tesztcsomag: `python -m pytest -v`, ugyanaz a parancs, mint helyben.
+
+A `main` ág futásai: [Actions](https://github.com/pavaberna/store-traffic-dashboard/actions?query=branch%3Amain).
+
+### Dokumentált hibaeset
+
+Egy felhős telepítéshez nem kötött ágon (`ci-hiba-bemutato`) szándékos hibát vittünk a szabályba: a `classify_level` függvényben `>=` helyett `>` került, így a kapacitás elérése már nem számított kritikusnak.
+
+| | CI-futás | Eredmény |
+|---|---|---|
+| Hibás változat | [50117195410](https://github.com/pavaberna/store-traffic-dashboard/actions/runs/50117195410) | sikertelen: 4 meglévő teszt elbukott |
+| Javított változat | [50119811518](https://github.com/pavaberna/store-traffic-dashboard/actions/runs/50119811518) | sikeres: mind a 63 teszt átment |
+
+- **Tünet:** 10 fős kapacitásnál 10 főre a tesztek „kritikus” szintet vártak, de „figyelmeztetés” jött.
+- **Ok:** határérték-hiba a besorolásban (`>` a helyes `>=` helyett).
+- **Javítás:** a feltétel visszaállítása `>=`-re. Tesztet nem hagytunk ki és nem módosítottunk.
+- **Ellenőrzés:** a javított commit futása zöld. A hibát a szabály egységtesztje és az integrációs teszt is jelezte.
+
+Részletesen: [`docs/ci_failure_case.md`](docs/ci_failure_case.md).
+
 ## 5. Tervezési döntések
 
 *Kidolgozás alatt.*
