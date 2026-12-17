@@ -13,6 +13,7 @@ from views.common import (
     Period,
     alerts_table,
     current_store,
+    local_today,
     occupancy_frames,
     period_picker,
     store_data_range,
@@ -39,7 +40,7 @@ def _single_day(store: dict, day: date) -> None:
     if result is None:
         return
     slots, alerts = occupancy_frames(result, store["timezone"])
-    if day == date.today():
+    if day == local_today(store["timezone"]):
         now = pd.Timestamp.now(tz=store["timezone"]).tz_localize(None)
         slots = slots[slots["slot_start"] <= now]
     if slots.empty or result["peak"] == 0:

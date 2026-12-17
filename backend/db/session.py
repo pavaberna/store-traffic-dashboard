@@ -7,10 +7,20 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.config import get_settings
 
+DRIVER_PREFIX = "postgresql+psycopg://"
+
+
+def normalize_url(url: str) -> str:
+    """A felhős címek (postgres://, postgresql://) átírása a telepített psycopg 3 meghajtóra."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return DRIVER_PREFIX + url.removeprefix(prefix)
+    return url
+
 
 def make_engine(url: str) -> Engine:
     """Kapcsolat létrehozása a megadott adatbázis-címhez."""
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(normalize_url(url), pool_pre_ping=True)
 
 
 @lru_cache

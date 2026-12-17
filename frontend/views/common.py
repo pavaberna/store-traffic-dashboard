@@ -1,8 +1,9 @@
 """Az oldalak közös segédfüggvényei: időszakválasztó és adatátalakítás."""
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -48,9 +49,14 @@ def store_data_range(store: dict[str, Any]) -> tuple[date, date] | None:
     return first, last
 
 
-def reference_day(last: date) -> date:
+def local_today(tz_name: str) -> date:
+    """A mai nap a bolt időzónájában; a szerver órájától (felhőben UTC) független."""
+    return datetime.now(ZoneInfo(tz_name)).date()
+
+
+def reference_day(last: date, tz_name: str) -> date:
     """A dashboard napja: ma, ha van már mai adat, különben az utolsó adatnap."""
-    return min(date.today(), last)
+    return min(local_today(tz_name), last)
 
 
 def _monday(day: date) -> date:
@@ -117,7 +123,7 @@ def period_picker(key: str, first: date, last: date, default: PeriodKind = "week
     if kind == "day":
         day = st.date_input(
             "Nap",
-            value=reference_day(last),
+            value=reference_day(last, current_store()["timezone"]),
             min_value=first,
             max_value=last,
             format="YYYY.MM.DD",

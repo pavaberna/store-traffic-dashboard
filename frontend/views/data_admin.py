@@ -1,13 +1,11 @@
 """Adatkezelés: import indítása, korábbi importok, boltbeállítások."""
 
-from datetime import date
-
 import pandas as pd
 import streamlit as st
 
 from components.labels import STATUS_LABELS
 from data import clear_cache, get_client, load_imports, safe
-from views.common import PICKER_WIDTH, current_store, to_local
+from views.common import PICKER_WIDTH, current_store, local_today, to_local
 
 
 def render() -> None:
@@ -27,7 +25,7 @@ def _import_form(store: dict, maintenance: bool) -> None:
     with st.form("import_form", width="content"):
         picked = st.date_input(
             "Napok",
-            value=(date.today(), date.today()),
+            value=(local_today(store["timezone"]),) * 2,
             format="YYYY.MM.DD",
             width=PICKER_WIDTH,
         )

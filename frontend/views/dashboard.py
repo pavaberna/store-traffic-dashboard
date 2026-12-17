@@ -25,6 +25,7 @@ from views.common import (
     current_store,
     demographics_frame,
     gender_split,
+    local_today,
     occupancy_frames,
     reference_day,
     store_data_range,
@@ -56,9 +57,9 @@ def _status(store: dict) -> None:
         return
     if last is None:
         return
-    day = reference_day(last)
+    day = reference_day(last, store["timezone"])
     day_label = f"{day:%Y.%m.%d.} {WEEKDAYS[day.weekday()]}"
-    if day != date.today():
+    if day != local_today(store["timezone"]):
         st.caption(f"Utolsó adatnap: {day_label}")
     elif until is None:
         st.caption(day_label)
@@ -78,8 +79,8 @@ def _live_view(store: dict, links: dict[str, Any]) -> None:
     if covered is None:
         return
     first, last = covered
-    day = reference_day(last)
-    is_today = day == date.today()
+    day = reference_day(last, store["timezone"])
+    is_today = day == local_today(store["timezone"])
     if not is_today:
         st.caption(
             "Mai adat még nincs: "

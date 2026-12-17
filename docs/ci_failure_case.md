@@ -27,7 +27,7 @@ Mindegyik ugyanazt mutatja: amikor a létszám pontosan eléri a kapacitást (10
 A szándékosan bevitt hiba a szabály besoroló függvényében volt (`backend/domain/occupancy.py`, `classify_level`):
 
 ```python
-if occupancy > capacity:      # hibás: a kapacitás elérése még nem kritikus
+if occupancy > capacity:  # hibás: a kapacitás elérése még nem kritikus
     return "critical"
 ```
 
