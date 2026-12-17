@@ -103,6 +103,12 @@ class AutoImportScheduler:
         client = self._client_factory()
         try:
             inserted = import_today(self._session_factory, client, self._clock, only_open)
+        except SQLAlchemyError as exc:
+            logger.error(
+                "Automatikus import: adatbázishiba (%s), a következő kör újrapróbálja",
+                type(exc).__name__,
+            )
+            return 0
         finally:
             client.close()
         logger.info("Automatikus import kész: %d új sáv", inserted)

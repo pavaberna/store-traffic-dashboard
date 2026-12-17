@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.db.models import ImportRun, Store, TrafficRecord
@@ -83,3 +83,13 @@ def test_scheduler_pauses_during_maintenance(
     assert scheduler.run_once(only_open=False) == 0
     assert calls == []
     assert count(session_factory, TrafficRecord) == 0
+
+
+def test_scheduler_survives_missing_tables() -> None:
+    """Üres adatbázisnál (még nincs séma) a kör hibaüzenettel kimarad, az ütemező nem áll le."""
+    empty = sessionmaker(bind=create_engine("sqlite://"))
+    scheduler = AutoImportScheduler(
+        empty, camera, is_paused=lambda: False, clock=lambda: fixed_clock(9, 50)
+    )
+
+    assert scheduler.run_once(only_open=True) == 0

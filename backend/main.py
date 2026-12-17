@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -101,6 +101,12 @@ class HealthOut(BaseModel):
     status: str
     version: str
     maintenance_mode: bool
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """A főcím az API-leírásra visz (a backendnek nincs saját kezdőlapja)."""
+    return RedirectResponse("/docs")
 
 
 @app.get("/health", response_model=HealthOut, tags=["health"])
