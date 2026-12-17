@@ -80,7 +80,7 @@ def warn_threshold(policy: OccupancyPolicy) -> int:
 
 def classify_level(occupancy: int, capacity: int, threshold: int) -> Level:
     """Egy létszám besorolása: critical, warning vagy ok."""
-    if occupancy > capacity:
+    if occupancy >= capacity:
         return "critical"
     if occupancy >= threshold:
         return "warning"
