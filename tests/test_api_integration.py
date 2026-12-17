@@ -88,6 +88,34 @@ def test_import_then_occupancy(
     assert demographics.json()["total"] == 12
 
 
+def test_occupancy_summary_and_data_range(make_client: Callable, test_store: Store) -> None:
+    """Import után az összefoglaló a napra a kézi eredményt adja, a többi nap üres."""
+    client: TestClient = make_client(camera_ok)
+    base = f"/api/stores/{test_store.id}"
+    assert client.get(f"{base}/data-range").json()["first_day"] is None
+
+    client.post("/api/imports", json={"store_id": test_store.id, "date_from": DAY, "date_to": DAY})
+
+    data_range = client.get(f"{base}/data-range").json()
+    assert (data_range["first_day"], data_range["last_day"]) == (DAY, DAY)
+    assert data_range["data_until"] == "2026-11-02T10:00:00Z"
+
+    summary = client.get(
+        f"{base}/occupancy-summary", params={"date_from": "2026-11-01", "date_to": "2026-11-03"}
+    )
+    assert summary.status_code == 200
+    days = summary.json()["days"]
+    assert [d["has_data"] for d in days] == [False, True, False]
+    assert (days[1]["peak"], days[1]["level"], days[1]["alert_count"]) == (10, "critical", 1)
+    assert days[1]["alert_minutes"] == 30
+
+    weekly = client.get(
+        f"{base}/traffic",
+        params={"date_from": "2026-11-01", "date_to": "2026-11-08", "granularity": "week"},
+    ).json()
+    assert [b["entries"] for b in weekly["buckets"]] == [12]
+
+
 def test_capacity_change_changes_alerts(make_client: Callable, test_store: Store) -> None:
     """A kapacitás 20-ra emelése után (küszöb 16) nincs riasztás ugyanarra a napra."""
     client: TestClient = make_client(camera_ok)

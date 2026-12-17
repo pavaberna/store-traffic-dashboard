@@ -12,6 +12,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.api.deps import get_counter_client, get_session
+from backend.config import get_settings
 from backend.db.base import Base
 from backend.db.models import Device, Store
 from backend.db.session import make_engine
@@ -26,6 +27,12 @@ class _TestSettings(BaseSettings):
 
     test_database_url: str | None = None
     database_url: str | None = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_auto_import() -> None:
+    """A tesztek alatt soha nem indul háttérimport, akkor sem, ha a .env bekapcsolja."""
+    get_settings().auto_import_enabled = False
 
 
 @pytest.fixture(scope="session")

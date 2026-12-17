@@ -3,7 +3,7 @@
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from itertools import accumulate, groupby, pairwise
 from typing import Literal
 
@@ -51,6 +51,20 @@ class OccupancyReport:
     peak: int
     peak_at: datetime | None
     residual_at_close: int
+    inconsistent_slots: int
+
+
+@dataclass(frozen=True)
+class DaySummary:
+    """Egy nap telítettségének összefoglalója a hosszabb időszakos áttekintéshez."""
+
+    day: date
+    has_data: bool
+    peak: int
+    peak_at: datetime | None
+    level: Level
+    alert_count: int
+    alert_minutes: int
     inconsistent_slots: int
 
 
@@ -127,4 +141,20 @@ def compute_occupancy(slots: Sequence[SlotCount], policy: OccupancyPolicy) -> Oc
         peak_at=peak_slot.slot_start,
         residual_at_close=results[-1].occupancy,
         inconsistent_slots=sum(r.inconsistent for r in results),
+    )
+
+
+def summarize_day(
+    day: date, report: OccupancyReport, policy: OccupancyPolicy, has_data: bool
+) -> DaySummary:
+    """Egy nap eredménye tömören: csúcs, legrosszabb szint, riasztások száma és hossza."""
+    return DaySummary(
+        day=day,
+        has_data=has_data,
+        peak=report.peak,
+        peak_at=report.peak_at,
+        level=classify_level(report.peak, policy.capacity, warn_threshold(policy)),
+        alert_count=len(report.alerts),
+        alert_minutes=sum(int((a.end - a.start) / SLOT) * 15 for a in report.alerts),
+        inconsistent_slots=report.inconsistent_slots,
     )

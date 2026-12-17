@@ -15,7 +15,10 @@ from backend.api.maintenance_guard import MaintenanceGuard
 from backend.api.stores import router as stores_router
 from backend.api.traffic import router as traffic_router
 from backend.config import get_settings
+from backend.db.session import get_sessionmaker
 from backend.logging_config import setup_logging
+from backend.services.auto_import import AutoImportScheduler
+from backend.services.counter_client import CounterClient
 from backend.services.errors import CounterUnavailableError, NotFoundError
 from backend.simulator.router import router as simulator_router
 
@@ -24,12 +27,32 @@ logger = logging.getLogger("footfall.api")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Induláskor beállítja a naplózást, és naplózza az indulást és a leállást."""
+    """Induláskor naplózás beállítása és (ha be van kapcsolva) az automatikus import indítása."""
     settings = get_settings()
     setup_logging(settings.log_level)
     logger.info("A backend elindul, verzió: %s", settings.app_version)
+    scheduler = _start_auto_import()
     yield
+    if scheduler is not None:
+        scheduler.shutdown()
     logger.info("A backend leáll")
+
+
+def _start_auto_import() -> AutoImportScheduler | None:
+    settings = get_settings()
+    if not settings.auto_import_enabled:
+        return None
+    base_url = settings.simulator_base_url
+    if not base_url:
+        logger.warning("Az automatikus importhoz a SIMULATOR_BASE_URL beállítása szükséges")
+        return None
+    scheduler = AutoImportScheduler(
+        session_factory=get_sessionmaker(),
+        client_factory=lambda: CounterClient(base_url),
+        is_paused=lambda: get_settings().maintenance_mode,
+    )
+    scheduler.start()
+    return scheduler
 
 
 app = FastAPI(title="FootfallWatch API", version=get_settings().app_version, lifespan=lifespan)
@@ -77,9 +100,13 @@ class HealthOut(BaseModel):
 
     status: str
     version: str
+    maintenance_mode: bool
 
 
 @app.get("/health", response_model=HealthOut, tags=["health"])
 def health() -> HealthOut:
-    """Jelzi, hogy a backend folyamat él-e (az adatbázishoz nem nyúl)."""
-    return HealthOut(status="ok", version=get_settings().app_version)
+    """Jelzi, hogy a backend él-e, és karbantartási módban van-e (az adatbázishoz nem nyúl)."""
+    settings = get_settings()
+    return HealthOut(
+        status="ok", version=settings.app_version, maintenance_mode=settings.maintenance_mode
+    )

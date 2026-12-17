@@ -39,8 +39,39 @@ class OccupancyOut(BaseModel):
     alerts: list[AlertWindowOut]
 
 
+class DaySummaryOut(BaseModel):
+    """Egy nap telítettségének összefoglalója."""
+
+    day: date
+    has_data: bool
+    peak: int
+    peak_at: datetime | None
+    level: Literal["ok", "warning", "critical"]
+    alert_count: int
+    alert_minutes: int
+    inconsistent_slots: int
+
+
+class OccupancySummaryOut(BaseModel):
+    """Napi telítettségi összefoglalók egy időszakra."""
+
+    store_id: int
+    capacity: int
+    warn_threshold: int
+    days: list[DaySummaryOut]
+
+
+class DataRangeOut(BaseModel):
+    """Az első és az utolsó nap, amelyre a boltnak van adata, és az utolsó sáv vége (UTC)."""
+
+    store_id: int
+    first_day: date | None
+    last_day: date | None
+    data_until: datetime | None
+
+
 class TrafficBucketOut(BaseModel):
-    """Egy óra vagy nap forgalma (helyi időben)."""
+    """Egy óra, nap vagy hét forgalma (helyi időben)."""
 
     start: datetime
     entries: int
@@ -51,7 +82,7 @@ class TrafficSeries(BaseModel):
     """Forgalmi idősor egy boltra."""
 
     store_id: int
-    granularity: Literal["hour", "day"]
+    granularity: Literal["hour", "day", "week"]
     buckets: list[TrafficBucketOut]
 
 

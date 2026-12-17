@@ -7,11 +7,15 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_session
+from backend.domain.occupancy import warn_threshold
 from backend.schemas.traffic import (
     AlertWindowOut,
+    DataRangeOut,
+    DaySummaryOut,
     DemographicGroupOut,
     DemographicsOut,
     OccupancyOut,
+    OccupancySummaryOut,
     SlotOccupancyOut,
     TrafficBucketOut,
     TrafficSeries,
@@ -44,15 +48,40 @@ def read_occupancy(
     )
 
 
+@router.get("/{store_id}/occupancy-summary", response_model=OccupancySummaryOut)
+def read_occupancy_summary(
+    store_id: int, date_from: date, date_to: date, session: SessionDep
+) -> OccupancySummaryOut:
+    """Napi csúcs, legrosszabb szint és riasztások egy időszak minden napjára."""
+    store, policy, days = TrafficQueryService(session).occupancy_summary(
+        store_id, date_from, date_to
+    )
+    return OccupancySummaryOut(
+        store_id=store.id,
+        capacity=policy.capacity,
+        warn_threshold=warn_threshold(policy),
+        days=[DaySummaryOut(**vars(d)) for d in days],
+    )
+
+
+@router.get("/{store_id}/data-range", response_model=DataRangeOut)
+def read_data_range(store_id: int, session: SessionDep) -> DataRangeOut:
+    """Melyik naptól melyik napig van adat a boltra."""
+    store, first_day, last_day, data_until = TrafficQueryService(session).data_range(store_id)
+    return DataRangeOut(
+        store_id=store.id, first_day=first_day, last_day=last_day, data_until=data_until
+    )
+
+
 @router.get("/{store_id}/traffic", response_model=TrafficSeries)
 def read_traffic(
     store_id: int,
     date_from: date,
     date_to: date,
     session: SessionDep,
-    granularity: Literal["hour", "day"] = "day",
+    granularity: Literal["hour", "day", "week"] = "day",
 ) -> TrafficSeries:
-    """Napi vagy óránkénti belépő- és kilépőszámok egy időszakra."""
+    """Óránkénti, napi vagy heti belépő- és kilépőszámok egy időszakra."""
     store, buckets = TrafficQueryService(session).traffic(store_id, date_from, date_to, granularity)
     return TrafficSeries(
         store_id=store.id,

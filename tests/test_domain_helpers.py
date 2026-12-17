@@ -1,8 +1,14 @@
 """Az összevonás, a kiegészítés és az időátváltás egységtesztjei."""
 
 from datetime import UTC, date, datetime, time
+from zoneinfo import ZoneInfo
 
-from backend.domain.aggregation import fill_missing_slots, merge_devices
+from backend.domain.aggregation import (
+    bucket_start,
+    bucket_totals,
+    fill_missing_slots,
+    merge_devices,
+)
 from backend.domain.timeutil import local_day_bounds_utc, opening_hours_utc
 from backend.domain.types import SlotCount
 from tests.fixtures.traffic_cases import at
@@ -43,3 +49,31 @@ def test_opening_hours_in_budapest_summer() -> None:
 
     assert opening == datetime(2026, 7, 1, 5, 0, tzinfo=UTC)
     assert closing == datetime(2026, 7, 1, 19, 0, tzinfo=UTC)
+
+
+def test_week_bucket_starts_on_local_monday_across_dst() -> None:
+    """A 2026-10-25-i óraátállítás hetében is a helyi hétfő 0:00 a hét kezdete."""
+    zone = ZoneInfo("Europe/Budapest")
+    sunday_evening = datetime(2026, 10, 25, 18, 30, tzinfo=UTC)
+
+    start = bucket_start(sunday_evening, zone, "week")
+
+    assert start == datetime(2026, 10, 19, 0, 0, tzinfo=zone)
+    assert start.utcoffset().total_seconds() == 2 * 3600
+
+
+def test_bucket_totals_per_week() -> None:
+    """Vasárnap és a következő hétfő más hétbe kerül, a hét napjai összeadódnak."""
+    slots = [
+        SlotCount(datetime(2026, 11, 2, 9, 0, tzinfo=UTC), 5, 1),
+        SlotCount(datetime(2026, 11, 4, 9, 0, tzinfo=UTC), 3, 2),
+        SlotCount(datetime(2026, 11, 8, 9, 0, tzinfo=UTC), 2, 2),
+        SlotCount(datetime(2026, 11, 9, 9, 0, tzinfo=UTC), 7, 0),
+    ]
+
+    weeks = bucket_totals(slots, "Europe/Budapest", "week")
+
+    assert [(w.start.date(), w.entries, w.exits) for w in weeks] == [
+        (date(2026, 11, 2), 10, 5),
+        (date(2026, 11, 9), 7, 0),
+    ]

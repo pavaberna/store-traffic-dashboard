@@ -1,0 +1,36 @@
+[theme]
+base = "dark"
+primaryColor = "#b3b3c6"
+backgroundColor = "#14141b"
+secondaryBackgroundColor = "#282834"
+textColor = "#ececf2"
+linkColor = "#3be3ff"
+linkUnderline = false
+borderColor = "#2c2c38"
+dataframeBorderColor = "#2c2c38"
+dataframeHeaderBackgroundColor = "#282834"
+dataframeHeaderTextColor = "#8d8d9e"
+showWidgetBorder = true
+baseRadius = "14px"
+buttonRadius = "10px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+headingFont = "Space Grotesk:https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&display=swap"
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+metricValueFontWeight = 700
+redColor = "#ff4d5e"
+orangeColor = "#ffb547"
+yellowColor = "#ffb547"
+blueColor = "#3be3ff"
+greenColor = "#b6ff3b"
+violetColor = "#a26bff"
+grayColor = "#8d8d9e"
+chartCategoricalColors = ["#3be3ff", "#a26bff", "#b6ff3b", "#ffb547", "#ff4d5e"]
+
+[theme.sidebar]
+backgroundColor = "#101016"
+secondaryBackgroundColor = "#282834"
+borderColor = "#2c2c38"
+
+[client]
+toolbarMode = "minimal"

@@ -1,6 +1,6 @@
 """A szimulátor egység- és API-tesztjei."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -67,6 +67,25 @@ def test_counts_endpoint_returns_slots() -> None:
     body = response.json()
     assert body["device_code"] == DEVICE.code
     assert len(body["slots"]) == 8
+
+
+def test_counts_endpoint_omits_unfinished_slots() -> None:
+    """A még le nem zárult (jövőbeli) sávokat a kamera nem adja vissza."""
+    now = datetime.now(UTC)
+    start = (now - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+
+    with TestClient(app) as client:
+        response = client.get(
+            f"/sim/devices/{DEVICE.code}/counts",
+            params={"from": start.isoformat(), "to": (start + timedelta(days=1)).isoformat()},
+        )
+
+    assert response.status_code == 200
+    ends = [
+        datetime.fromisoformat(s["slot_start"]) + timedelta(minutes=15)
+        for s in response.json()["slots"]
+    ]
+    assert all(end <= now for end in ends)
 
 
 @pytest.mark.parametrize(

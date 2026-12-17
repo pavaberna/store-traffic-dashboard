@@ -142,6 +142,7 @@ Példa: „Adatok importálása” a felületen.
 | `backend/db/` | ORM-modellek, kapcsolat |
 | `backend/domain/` | tiszta számítások, I/O nélkül |
 | `backend/simulator/` | a szimulált kamerarendszer |
+| `frontend/` | Streamlit-felület; csak a REST API-n keresztül éri el az adatokat (`ApiClient`) |
 
 *A paradigmák leírása a következő verziókban kerül ide.*
 
@@ -188,11 +189,13 @@ python -m backend.db.init_db --seed
 
 Létrehozza a sémát (`Base.metadata.create_all`), és betölti a három fiktív demóboltot az eszközeikkel. Többször is futtatható; a már meglévő boltokat kihagyja.
 
-Az utolsó 14 nap szimulált adatainak betöltése (a generátor közvetlen hívásával):
+A demóadatok betöltése 2026-07-01-től tegnapig (Q3 és Q4, a generátor közvetlen hívásával; helyben kb. 1–2 perc). Az ismételt futtatás nem duplikál:
 
 ```powershell
-python -m backend.db.init_db --seed --days 14
+python -m backend.db.init_db --seed --since 2026-07-01
 ```
+
+Az utolsó N nap betöltése: `--days N`.
 
 **Adatmodell:**
 
@@ -213,6 +216,16 @@ Minden környezetfüggő beállítás környezeti változóból érkezik:
 
 A `.env` fájl nem kerül a Git-tárolóba.
 
+### Automatikus import (élő létszám)
+
+`AUTO_IMPORT_ENABLED=true` esetén a backend a háttérben (APScheduler) dolgozik:
+- indulás után 15 másodperccel pótolja minden bolt mai napját,
+- utána minden negyedóra után 30 másodperccel importálja a nyitva tartó boltok (zárás után még fél óráig) lezárult sávjait.
+
+Ugyanazt az idempotens importot használja, mint a kézi import, így az ismételt futás nem duplikál. Karbantartási módban kimarad, mert akkor tilos írni. A szimulált kamera jövőbeli sávot nem ad, ezért a „Bent most” a valóban lezárult negyedórák alapján számolódik: belépők mínusz kilépők, összegezve a nyitástól.
+
+A dashboard a mai napon élő nézetben van: percenként megnézi, van-e új adat (`st.fragment(run_every=60)`). Az adat negyedórás, ezért a létszám negyedóránként változik; a percenkénti ellenőrzés csak azt biztosítja, hogy az új negyedóra legfeljebb egy perc késéssel megjelenjen. A bolt neve alatt az adat frissessége látszik, például „utolsó frissítés: 17:45 (3 perce)”. A Render ingyenes csomagján a szolgáltatás inaktivitás után elalszik. Amíg valaki nézi a dashboardot, a percenkénti frissítés ébren tartja, ébredéskor pedig a pótló import behozza a kimaradt sávokat.
+
 ### Indítás
 
 ```powershell
@@ -224,6 +237,28 @@ uvicorn backend.main:app --reload
 | http://localhost:8000/health | állapotellenőrzés |
 | http://localhost:8000/docs | interaktív API-dokumentáció |
 
+A felület egy második terminálban (a backendnek futnia kell):
+
+```powershell
+streamlit run frontend/app.py
+```
+
+Ez a http://localhost:8501 címen nyílik meg. A backend címét az `API_BASE_URL` adja meg (Streamlit Cloudon a `secrets.toml`-ban), alapértéke `http://localhost:8000`.
+
+### A felület oldalai
+
+| Oldal | Mit mutat |
+|---|---|
+| Áttekintés (dashboard) | négy kártya a mai napról (ha még nincs mai adat, az utolsó adatnapról): telítettség (bent most, szint, kihasználtság, a nap görbéje), forgalom (belépők az előző hét azonos napjához képest, óránkénti diagram), demográfia, riasztások (a mai riasztások és az utolsó 7 nap csúcsai). Minden kártyán „Részletek” link |
+| Telítettség | napra: a becsült létszám 15 perces sávonként, küszöbvonalakkal, riasztási időszakokkal és gyanús sávokkal; hétre, hónapra, negyedévre: napi csúcsok a legrosszabb szint színével és a napok listája |
+| Forgalom | belépők óránként (nap), naponként (hét, hónap) vagy hetenként (negyedév); átlagos napszakos profil; részletes lista |
+| Demográfia | a belépők nem és korcsoport szerint (csak összesítve) a választott időszakban |
+| Adatkezelés | import indítása a kamerákból, korábbi importok, a bolt kapacitásának és figyelmeztetési arányának módosítása |
+
+A részletes oldalakon az időszak lehet nap, hét, hónap vagy negyedév (Q1–Q4). A választóban csak azok az időszakok jelennek meg, amelyekre van adat (`GET /api/stores/{id}/data-range`). A leghosszabb időszak a negyedév; ez belefér a backend 93 napos lekérdezési határába.
+
+Az oldalak között a felső menüsorral lehet váltani, a boltot a fejléc jobb oldalán lehet kiválasztani. Karbantartás alatt a felület figyelmeztetést mutat, és letiltja az írógombokat; a tiltást ettől függetlenül a backend is érvényesíti. A lekérdezések eredményét a felület 60 másodpercig tárolja, adatmódosítás után azonnal frissít.
+
 ### API-végpontok
 
 | Metódus és útvonal | Leírás | Siker | Hibák |
@@ -233,7 +268,9 @@ uvicorn backend.main:app --reload
 | `POST /api/imports` | kameraadatok importja egy boltra, napokra (max. 31 nap) | 201 | 404, 422, 502 |
 | `GET /api/imports?store_id=&limit=` | korábbi importok | 200 | – |
 | `GET /api/stores/{id}/occupancy?date=` | telítettség és riasztások egy napra | 200 | 404, 422 |
-| `GET /api/stores/{id}/traffic?date_from=&date_to=&granularity=` | napi vagy óránkénti forgalom (max. 93 nap) | 200 | 404, 422 |
+| `GET /api/stores/{id}/traffic?date_from=&date_to=&granularity=` | óránkénti (`hour`), napi (`day`) vagy heti (`week`) forgalom (max. 93 nap) | 200 | 404, 422 |
+| `GET /api/stores/{id}/occupancy-summary?date_from=&date_to=` | napi csúcs, legrosszabb szint, riasztások száma és hossza az időszak minden napjára | 200 | 404, 422 |
+| `GET /api/stores/{id}/data-range` | az első és az utolsó nap, amelyre van adat, és az utolsó mentett negyedóra vége (`data_until`) | 200 | 404 |
 | `GET /api/stores/{id}/demographics?date_from=&date_to=` | belépők nem és korcsoport szerint | 200 | 404, 422 |
 
 Nem alkalmazási végpontok: `GET /health`, `/docs`, valamint a szimulátor (`GET /sim/devices/{kód}/counts`).
@@ -282,10 +319,11 @@ Az adatbázisos tesztekhez külön tesztadatbázis kell (`TEST_DATABASE_URL` a `
 | Fájl | Típus | Tartalom |
 |---|---|---|
 | `test_occupancy.py` | egység, paraméterezett | a szabály A–F esetei, a G hibás bemenetek, a függvény tisztasága |
-| `test_domain_helpers.py` | egység | összevonás, kiegészítés, időzóna-átváltás |
-| `test_simulator.py` | egység + API, paraméterezett | determinizmus, nyitvatartás, a demográfia összege, hibás kérések |
+| `test_domain_helpers.py` | egység | összevonás, kiegészítés, időzóna-átváltás, heti bontás (hétfőtől, óraátállítás hetében is) |
+| `test_simulator.py` | egység + API, paraméterezett | determinizmus, nyitvatartás, a demográfia összege, hibás kérések, jövőbeli sáv nincs |
 | `test_counter_client.py` | egység, paraméterezett | újrapróbálkozás 5xx-nél, nincs újrapróbálkozás 4xx-nél, végső hiba |
-| `test_api_integration.py` | integráció | `TestClient` → valódi API és SQLAlchemy-kód → tesztadatbázis. Csak a kamerarendszer helyettesített (`httpx.MockTransport`). Ellenőrzi: import → sorok az adatbázisban → az ismételt import nem duplikál → a telítettség megegyezik a kézzel számolttal; a kapacitás módosítása; kamerahiba → 502 és `failed` import; 404 |
+| `test_api_integration.py` | integráció | `TestClient` → valódi API és SQLAlchemy-kód → tesztadatbázis. Csak a kamerarendszer helyettesített (`httpx.MockTransport`). Ellenőrzi: import → sorok az adatbázisban → az ismételt import nem duplikál → a telítettség megegyezik a kézzel számolttal; a kapacitás módosítása; kamerahiba → 502 és `failed` import; 404; napi összefoglaló, adattartomány és heti bontás |
+| `test_auto_import.py` | egység + integráció, paraméterezett | nyitvatartás (zárás utáni fél óra is), a mai import bekerül és nem duplikál, zárt boltra nincs import, karbantartás alatt kimarad |
 
 ## 5. Tervezési döntések
 

@@ -125,6 +125,16 @@ def store_slots(
     return by_device
 
 
+def store_data_range(session: Session, store_id: int) -> tuple[datetime | None, datetime | None]:
+    """Egy bolt legkorábbi és legkésőbbi sávjának kezdete (adat nélkül None, None)."""
+    first, last = session.execute(
+        select(func.min(TrafficRecord.slot_start), func.max(TrafficRecord.slot_start))
+        .join(Device, Device.id == TrafficRecord.device_id)
+        .where(Device.store_id == store_id)
+    ).one()
+    return first, last
+
+
 def store_demographics(
     session: Session, store_id: int, start: datetime, end: datetime
 ) -> list[tuple[str, str, int]]:

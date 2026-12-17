@@ -1,4 +1,4 @@
-"""Séma, demóboltok és korábbi napok betöltése: python -m backend.db.init_db [--seed] [--days N]."""
+"""Séma, demóboltok és korábbi napok: python -m backend.db.init_db [--seed] [--since NAP]."""
 
 import argparse
 import logging
@@ -46,19 +46,20 @@ def seed_stores(session: Session) -> int:
     return len(new_stores)
 
 
-def seed_history(session: Session, days: int, today: date, seed: int, anomaly_rate: float) -> int:
-    """Az utolsó ``days`` nap szimulált adatainak betöltése a generátor közvetlen hívásával."""
+def seed_history(
+    session: Session, first_day: date, last_day: date, seed: int, anomaly_rate: float
+) -> int:
+    """A [first_day, last_day] napok szimulált adatainak betöltése a generátor hívásával."""
     devices = {d.code: d.id for d in session.scalars(select(Device))}
     now = datetime.now(UTC)
+    days = [first_day + timedelta(days=i) for i in range((last_day - first_day).days + 1)]
     inserted = 0
     for store in STORES:
         for device in store.devices:
             if device.code not in devices:
                 continue
-            for offset in range(days, 0, -1):
-                readings = generate_day(
-                    store, device, today - timedelta(days=offset), seed, anomaly_rate
-                )
+            for day in days:
+                readings = generate_day(store, device, day, seed, anomaly_rate)
                 counts = upsert_readings(session, devices[device.code], readings, None, now)
                 inserted += counts.inserted
     return inserted
@@ -68,7 +69,11 @@ def main() -> None:
     """Parancssori belépési pont."""
     parser = argparse.ArgumentParser(description="FootfallWatch adatbázis inicializálása")
     parser.add_argument("--seed", action="store_true", help="demóboltok betöltése")
-    parser.add_argument("--days", type=int, default=0, help="ennyi korábbi nap adatainak betöltése")
+    history = parser.add_mutually_exclusive_group()
+    history.add_argument("--days", type=int, default=0, help="ennyi korábbi nap betöltése")
+    history.add_argument(
+        "--since", type=date.fromisoformat, help="adatok ettől a naptól (ÉÉÉÉ-HH-NN) tegnapig"
+    )
     args = parser.parse_args()
 
     settings = get_settings()
@@ -82,12 +87,15 @@ def main() -> None:
             added = seed_stores(session)
         logger.info("Betöltött új boltok száma: %d", added)
 
-    if args.days > 0:
+    last_day = date.today() - timedelta(days=1)
+    first_day = args.since or (date.today() - timedelta(days=args.days) if args.days else None)
+    if first_day is not None and first_day <= last_day:
+        logger.info("Korábbi adatok betöltése: %s – %s", first_day, last_day)
         with Session(engine) as session, session.begin():
             inserted = seed_history(
-                session, args.days, date.today(), settings.sim_seed, settings.sim_anomaly_rate
+                session, first_day, last_day, settings.sim_seed, settings.sim_anomaly_rate
             )
-        logger.info("Betöltött új sávok száma (%d nap): %d", args.days, inserted)
+        logger.info("Betöltött új sávok száma: %d", inserted)
 
 
 if __name__ == "__main__":

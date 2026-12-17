@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import chain, groupby
 from operator import attrgetter
 from typing import Literal
@@ -10,12 +10,12 @@ from zoneinfo import ZoneInfo
 
 from backend.domain.types import SLOT, SlotCount
 
-Granularity = Literal["hour", "day"]
+Granularity = Literal["hour", "day", "week"]
 
 
 @dataclass(frozen=True)
 class TrafficBucket:
-    """Egy óra vagy egy nap összesített forgalma, a bolt helyi idejében."""
+    """Egy óra, nap vagy hét összesített forgalma, a bolt helyi idejében."""
 
     start: datetime
     entries: int
@@ -49,15 +49,20 @@ def fill_missing_slots(
 
 
 def bucket_start(moment: datetime, zone: ZoneInfo, granularity: Granularity) -> datetime:
-    """Az időpont órájának vagy napjának kezdete a helyi időzónában."""
+    """Az időpont órájának, napjának vagy hetének (hétfő 0:00) kezdete a helyi időzónában."""
     local = moment.astimezone(zone).replace(minute=0, second=0, microsecond=0)
-    return local.replace(hour=0) if granularity == "day" else local
+    if granularity == "hour":
+        return local
+    midnight = local.replace(hour=0)
+    if granularity == "day":
+        return midnight
+    return midnight - timedelta(days=midnight.weekday())
 
 
 def bucket_totals(
     slots: Iterable[SlotCount], tz_name: str, granularity: Granularity
 ) -> tuple[TrafficBucket, ...]:
-    """A sávok összesítése óránként vagy naponta, a bolt helyi idejében."""
+    """A sávok összesítése óránként, naponta vagy hetente, a bolt helyi idejében."""
     zone = ZoneInfo(tz_name)
     ordered = sorted(slots, key=attrgetter("slot_start"))
     groups = groupby(ordered, key=lambda s: bucket_start(s.slot_start, zone, granularity))
