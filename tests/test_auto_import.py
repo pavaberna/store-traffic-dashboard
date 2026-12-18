@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from backend.db.models import ImportRun, Store, TrafficRecord
 from backend.services.auto_import import AutoImportScheduler, import_today, is_open_now
 from backend.services.counter_client import CounterClient
+from backend.services.import_service import INTERRUPTED_ERROR, close_interrupted_runs
 from tests.test_api_integration import camera_ok
 
 
@@ -93,3 +94,31 @@ def test_scheduler_survives_missing_tables() -> None:
     )
 
     assert scheduler.run_once(only_open=True) == 0
+
+
+def test_interrupted_runs_are_closed_on_startup(
+    session_factory: sessionmaker[Session], test_store: Store
+) -> None:
+    """Az újraindulás előtt bent maradt futó import hibásként záródik, a lezártak nem változnak."""
+    started = fixed_clock(9, 0)
+    with session_factory() as session, session.begin():
+        for status in ("running", "succeeded"):
+            session.add(
+                ImportRun(
+                    store_id=test_store.id,
+                    period_from=started,
+                    period_to=fixed_clock(10, 0),
+                    started_at=started,
+                    status=status,
+                )
+            )
+
+    with session_factory() as session:
+        closed = close_interrupted_runs(session, fixed_clock(12, 0))
+
+    with session_factory() as session:
+        statuses = sorted(session.scalars(select(ImportRun.status)).all())
+        failed = session.scalars(select(ImportRun).where(ImportRun.status == "failed")).one()
+    assert closed == 1
+    assert statuses == ["failed", "succeeded"]
+    assert failed.error == INTERRUPTED_ERROR

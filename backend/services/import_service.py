@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,19 @@ from backend.services.counter_client import CounterClient
 from backend.services.errors import CounterUnavailableError
 
 logger = logging.getLogger("footfall.service.import")
+
+INTERRUPTED_ERROR = "Megszakadt: a backend újraindult"
+
+
+def close_interrupted_runs(session: Session, now: datetime) -> int:
+    """Indításkor a korábbi folyamatból bent maradt futó importok lezárása hibásként."""
+    runs = session.scalars(select(ImportRun).where(ImportRun.status == "running")).all()
+    for run in runs:
+        run.status = "failed"
+        run.error = INTERRUPTED_ERROR
+        run.finished_at = now
+    session.commit()
+    return len(runs)
 
 
 @dataclass(frozen=True)

@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -20,6 +21,7 @@ from backend.logging_config import setup_logging
 from backend.services.auto_import import AutoImportScheduler
 from backend.services.counter_client import CounterClient
 from backend.services.errors import CounterUnavailableError, NotFoundError
+from backend.services.import_service import close_interrupted_runs
 from backend.simulator.router import router as simulator_router
 
 logger = logging.getLogger("footfall.api")
@@ -38,6 +40,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("A backend leáll")
 
 
+def _close_interrupted_runs() -> None:
+    try:
+        with get_sessionmaker()() as session:
+            closed = close_interrupted_runs(session, datetime.now(UTC))
+    except SQLAlchemyError:
+        logger.exception("A megszakadt importok lezárása nem sikerült")
+        return
+    if closed:
+        logger.warning("Megszakadt importok lezárva hibásként: %d", closed)
+
+
 def _start_auto_import() -> AutoImportScheduler | None:
     settings = get_settings()
     if not settings.auto_import_enabled:
@@ -46,6 +59,7 @@ def _start_auto_import() -> AutoImportScheduler | None:
     if not base_url:
         logger.warning("Az automatikus importhoz a SIMULATOR_BASE_URL beállítása szükséges")
         return None
+    _close_interrupted_runs()
     scheduler = AutoImportScheduler(
         session_factory=get_sessionmaker(),
         client_factory=lambda: CounterClient(base_url),
