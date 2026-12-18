@@ -15,7 +15,14 @@ from maintenance.config import MaintenanceSettings
 from maintenance.decision import decide
 from maintenance.render_api import AuthError, ProviderError, QuotaError, RenderClient
 from maintenance.state import ControllerState, LockError, RunLock, RunState, load_state
-from maintenance.workflow import Context, check_once, failure_note, step_create_new
+from maintenance.workflow import (
+    Context,
+    WorkflowError,
+    check_once,
+    failure_note,
+    step_create_new,
+    step_restore_preflight,
+)
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 OLD_ID = "dpg-old"
@@ -244,3 +251,64 @@ def test_failure_note_tells_what_changed_in_the_cloud() -> None:
     assert "true lehet" in failure_note("maintenance_on", ["preflight"])
     note = failure_note("restore_new", ["preflight", "maintenance_on", "backup"])
     assert "bekapcsolva marad" in note and "mentés megmaradt" in note
+
+
+def _restore_context(tmp_path: Path, handler, approved: str | None) -> tuple[Context, Path]:
+    backup = tmp_path / "20261218T175124Z_dpg-old.dump"
+    backup.write_bytes(b"PGDMP")
+    backup.with_suffix(".json").write_text(
+        json.dumps({"sha256": "x", "created_at": "2026-12-18T17:51:24+00:00"}), encoding="utf-8"
+    )
+    config = settings(tmp_path).model_copy(
+        update={
+            "render_api_key": "k",
+            "render_backend_service_id": "srv-1",
+            "backend_maintenance_token": "t",
+            "local_verify_database_url": "postgresql://u:p@localhost/v",
+            "maintenance_restore_approved_backup": approved,
+        }
+    )
+    run = _run_state()
+    run.mode, run.backup_path = "restore", str(backup)
+    ctx = Context(
+        config,
+        render(handler),
+        BackendClient("http://backend.test", "t"),
+        ControllerState(run=run),
+    )
+    return ctx, backup
+
+
+def test_restore_requires_approval_for_the_exact_backup(tmp_path: Path) -> None:
+    """Jóváhagyás nélkül (vagy másik mentésre szóló jóváhagyással) nincs visszaállítás."""
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(404)
+
+    ctx, _ = _restore_context(tmp_path, handler, approved="masik.dump")
+    with pytest.raises(WorkflowError, match="Nincs jóváhagyás"):
+        asyncio.run(step_restore_preflight(ctx))
+    assert calls == []
+
+
+def test_restore_is_refused_while_source_is_available(tmp_path: Path) -> None:
+    """Ha a forrás elérhető, mentésből nem állítunk vissza (régebbi adat felülírná a frisset)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=DB)
+
+    ctx, backup = _restore_context(tmp_path, handler, approved=None)
+    ctx.settings.maintenance_restore_approved_backup = backup.name
+    with pytest.raises(WorkflowError, match="elérhető"):
+        asyncio.run(step_restore_preflight(ctx))
+
+
+def test_restore_stops_without_backup_file(tmp_path: Path) -> None:
+    """Hiányzó mentésnél a visszaállítás meg sem kezdődik."""
+    ctx, backup = _restore_context(tmp_path, lambda request: httpx.Response(404), None)
+    ctx.settings.maintenance_restore_approved_backup = backup.name
+    backup.unlink()
+    with pytest.raises(WorkflowError, match="nem található"):
+        asyncio.run(step_restore_preflight(ctx))

@@ -2,8 +2,6 @@
 
 > Multi paradigmás programozási nyelvek – Python-beadandó, 2026/2027. I. félév
 
-*A dokumentáció a fejlesztéssel párhuzamosan készül.*
-
 ## Tartalom
 
 1. [Az alkalmazás](#1-az-alkalmazás)
@@ -144,7 +142,18 @@ Példa: „Adatok importálása” a felületen.
 | `backend/simulator/` | a szimulált kamerarendszer |
 | `frontend/` | Streamlit-felület; csak a REST API-n keresztül éri el az adatokat (`ApiClient`) |
 
-*A paradigmák leírása a következő verziókban kerül ide.*
+### Paradigmák a kódban
+
+| Paradigma | Hol | Miért ez a paradigma |
+|---|---|---|
+| Funkcionális | `backend/domain/occupancy.py`: `compute_occupancy`, `running_occupancy`, `classify_level`, `alert_windows`, `summarize_day` | tiszta függvények: azonos bemenetre azonos kimenet, nincs I/O, nincs óra, a bemenetet nem módosítják; `frozen` adattípusok, `itertools.accumulate` és `groupby` |
+| Funkcionális | `backend/domain/aggregation.py`: `merge_devices`, `fill_missing_slots`, `bucket_totals`; `validation.py`: `validate_readings` | összevonás, hiánypótlás és ellenőrzés mellékhatás nélkül |
+| Funkcionális | `backend/domain/fingerprint.py`: `rows_digest`, `report_digest`, `compare_fingerprints`; `maintenance/decision.py`: `decide` | lenyomatszámítás és cseredöntés tiszta függvényként, ezért mesterséges idővel és adattal tesztelhető |
+| Objektumorientált | `backend/services/`: `CounterClient`, `TrafficImportService`, `TrafficQueryService`, `AutoImportScheduler` | saját állapot (kapcsolat, munkamenet, ütemező) és érdemi működés; a függőségek a konstruktorban kerülnek be, tesztben cserélhetők |
+| Objektumorientált | `backend/api/maintenance_guard.py`: `MaintenanceGuard` | middleware-objektum, amely zárral védve számolja a futó írásokat, és minden kérésnél dönt |
+| Objektumorientált | `frontend/api_client.py`: `ApiClient`; `maintenance/render_api.py`: `RenderClient`; `maintenance/state.py`: `RunLock` | a külső rendszerek elérését (cím, időkorlát, újrapróbálás, saját hibatípusok) egy-egy objektum zárja be; a zár környezetkezelő |
+| Procedurális | `maintenance/workflow.py`: `STEPS`, `execute`, `step_preflight` … `step_maintenance_off` | a csere rögzített sorrendű lépések sora; minden lépés egy függvény, a futtató sorban hívja őket, és mindegyik után menti az állapotot |
+| Procedurális | `backend/db/init_db.py`, `start.py` | séma létrehozása és demóadat-töltés, illetve a helyi indítás egymást követő lépésekből |
 
 ---
 
@@ -227,6 +236,18 @@ Ugyanazt az idempotens importot használja, mint a kézi import, így az isméte
 A dashboard a mai napon élő nézetben van: percenként megnézi, van-e új adat (`st.fragment(run_every=60)`). Az adat negyedórás, ezért a létszám negyedóránként változik; a percenkénti ellenőrzés csak azt biztosítja, hogy az új negyedóra legfeljebb egy perc késéssel megjelenjen. A bolt neve alatt az adat frissessége látszik, például „utolsó frissítés: 17:45 (3 perce)”. A Render ingyenes csomagján a szolgáltatás inaktivitás után elalszik. Amíg valaki nézi a dashboardot, a percenkénti frissítés ébren tartja, ébredéskor pedig a pótló import behozza a kimaradt sávokat.
 
 ### Indítás
+
+Egy paranccsal (a venv Pythonjával):
+
+```powershell
+python start.py
+```
+
+Elindítja a backendet (http://localhost:8000), megvárja, hogy válaszoljon, majd elindítja a felületet (http://localhost:8501), és lefuttat egy karbantartási ellenőrzést (`python -m maintenance check`). Az ellenőrzés csak lekérdez: cserét vagy törlést soha nem indít. Ha a Render beállításai hiányoznak a `.env`-ből, az ellenőrzés hibát ír a naplóba, a többi rész ettől még fut.
+
+**Leállítás:** `Ctrl+C` abban a terminálban, ahol a `start.py` fut. Leállítja a backendet és a felületet is. Ha az egyik folyamat magától leáll, a `start.py` a másikat is leállítja.
+
+Külön is indíthatók, két terminálban:
 
 ```powershell
 uvicorn backend.main:app --reload
@@ -356,6 +377,7 @@ Külön, a gépen futó program (`maintenance/`). Figyeli a felhős adatbázist,
 | `python -m maintenance replace` | egy ellenőrzés, és ha a döntés csere, azonnal indítja |
 | `python -m maintenance resume` | félbeszakadt csere folytatása az első el nem végzett lépéstől |
 | `python -m maintenance backup` | mentés a felhős adatbázisról és próba-visszaállítás a helyi `footfall_verify`-ba |
+| `python -m maintenance restore --backup <fájl>` | jóváhagyott visszaállítás egy ellenőrzött mentésből, ha a forrásadatbázis elérhetetlen |
 | `python -m maintenance status` | a tartós állapot kiírása |
 
 **Felépítés és paradigmák**
@@ -369,7 +391,7 @@ Külön, a gépen futó program (`maintenance/`). Figyeli a felhős adatbázist,
 | `verify.py` | ujjlenyomat közvetlen kapcsolaton és összevetés | funkcionális |
 | `state.py` | tartós JSON-állapot és zárfájl | objektumorientált |
 | `workflow.py` | a csere lépései sorrendben, mindegyik után mentett állapottal | procedurális |
-| `__main__.py` | parancssor, `asyncio.run`, APScheduler `AsyncIOScheduler` | |
+| `__main__.py` | parancssor, `asyncio.run`, APScheduler `AsyncIOScheduler` | procedurális: a parancs alapján sorban hívja a megfelelő műveletet |
 
 **Döntés.** Csere csak akkor indul, ha van ok (elérkezett a `MAINTENANCE_PLANNED_AT` UTC-időpont, vagy a lejáratig kevesebb mint `MAINTENANCE_EXPIRY_WARNING_DAYS` nap van), az adatbázis állapota `available`, és az azonosítója megegyezik a `MAINTENANCE_APPROVED_POSTGRES_ID` előzetes jóváhagyással. Ha a szolgáltató nem érhető el, vagy üres választ ad, nincs csere. Egy teljesített tervezett időpont nem indít újabb cserét.
 
@@ -389,6 +411,10 @@ Külön, a gépen futó program (`maintenance/`). Figyeli a felhős adatbázist,
 12. `verify_switch`: ujjlenyomat a backenden át, próbaírás, és ellenőrzés, hogy a szokásos írás még 503.
 13. `record_success`: az új aktív példány és a teljesített kérés tartós rögzítése.
 14. `maintenance_off`: `MAINTENANCE_MODE=false`, telepítés.
+
+**Mentés.** Formátum: `pg_dump` egyedi formátum (`-Fc`). Hely: `maintenance_data/backups/`, név: `<UTC időbélyeg>_<forrás-azonosító>.dump`, mellette egy `.json` metaadat-fájl (forrás, időpont, méret, SHA-256), kapcsolódási adat nélkül. A mappa nem kerül a Gitbe. Visszaállítás előtt a program ellenőrzi, hogy a fájl létezik, nem üres, a lenyomata egyezik, és a `pg_restore` olvasni tudja.
+
+**Visszaállítás elérhetetlen forrásnál (`restore`).** Ha a régi adatbázis már nem elérhető (lejárt vagy törölték), friss mentés nem készülhet. Ilyenkor csak egy meglévő, ellenőrzött mentésből lehet visszaállítani, ehhez a `MAINTENANCE_RESTORE_APPROVED_BACKUP` változóban pontosan annak a mentésfájlnak a nevét kell megadni. A program megtagadja a visszaállítást, ha a forrás `available`, mert egy régebbi mentés felülírná a friss adatot. A naplóba kiírja, mikor készült a mentés, és figyelmeztet, hogy az azóta történt változások hiányozni fognak. A várt ujjlenyomat a mentés helyi visszaállításából készül, a további lépések (új példány, visszaállítás, átállás, ellenőrzés) azonosak a cserével. Mentés nélkül nincs visszaállítás.
 
 **Hibatűrés**
 
@@ -465,7 +491,7 @@ Az adatbázisos tesztekhez külön tesztadatbázis kell (`TEST_DATABASE_URL` a `
 | `test_counter_client.py` | egység, paraméterezett | újrapróbálkozás 5xx-nél, nincs újrapróbálkozás 4xx-nél, végső hiba |
 | `test_api_integration.py` | integráció | `TestClient` → valódi API és SQLAlchemy-kód → tesztadatbázis. Csak a kamerarendszer helyettesített (`httpx.MockTransport`). Ellenőrzi: import → sorok az adatbázisban → az ismételt import nem duplikál → a telítettség megegyezik a kézzel számolttal; a kapacitás módosítása; kamerahiba → 502 és `failed` import; 404; napi összefoglaló, adattartomány és heti bontás |
 | `test_auto_import.py` | egység + integráció, paraméterezett | nyitvatartás (zárás utáni fél óra is), a mai import bekerül és nem duplikál, zárt boltra nincs import, karbantartás alatt kimarad, induláskor a megszakadt importok lezárulnak |
-| `test_maintenance_controller.py` | egység, helyettesített Render API (`httpx.MockTransport`) | átmeneti szolgáltatói hiba újrapróbálása, korlátos próbálkozás, jogosultsági és kvótahiba azonnal megáll, kapcsolati hiba nem indít cserét, döntési szabályok, hiányzó, sérült és olvashatatlan mentés, jelszó nem a parancssorban, megszakadt létrehozás után nincs második példány, zár és állapot |
+| `test_maintenance_controller.py` | egység, helyettesített Render API (`httpx.MockTransport`) | átmeneti szolgáltatói hiba újrapróbálása, korlátos próbálkozás, jogosultsági és kvótahiba azonnal megáll, kapcsolati hiba nem indít cserét, döntési szabályok, hiányzó, sérült és olvashatatlan mentés, jelszó nem a parancssorban, megszakadt létrehozás után nincs második példány, a hibaüzenet a felhő valós állapotát írja, visszaállítás mentésből csak jóváhagyással, létező mentéssel és elérhetetlen forrásnál, zár és állapot |
 
 ### Folyamatos integráció (GitHub Actions)
 
@@ -496,8 +522,48 @@ Részletesen: [`docs/ci_failure_case.md`](docs/ci_failure_case.md).
 
 ## 5. Tervezési döntések
 
-*Kidolgozás alatt.*
+### A kamera külön HTTP-szolgáltatásként szimulált
+
+- **Probléma:** valódi okoskamera nincs, de az importnak úgy kell viselkednie, mintha külső rendszerből jönne az adat.
+- **Lehetőségek:** (a) a demóadatot közvetlenül az adatbázisba generáljuk; (b) CSV-fájlokat olvasunk be; (c) a szimulátor külön HTTP-végponton ad adatot, az import ezt hívja.
+- **Választás:** (c), a `/sim/devices/{code}/counts` végpont és a `CounterClient`.
+- **Indok:** így az import a valódi helyzetet gyakorolja: hálózati hiba, időkorlát, újrapróbálás, hibás adat ellenőrzése. A szimulátor egy valódi kamerára vagy kasszarendszerre cserélhető anélkül, hogy az import változna.
+- **Korlát:** a szimulátor ugyanabban a szolgáltatásban fut, mint a backend, ezért a backend önmagát hívja. Ha a backend leáll, a „kamera” is leáll vele.
+
+### A visszaállítás ellenőrzése ujjlenyomattal, nem sorszámmal
+
+- **Probléma:** igazolni kell, hogy a mentésből visszaállított adatbázis tartalma azonos az eredetivel.
+- **Lehetőségek:** (a) táblánkénti sorszám; (b) néhány kiválasztott lekérdezés összevetése; (c) teljes ujjlenyomat.
+- **Választás:** (c). Táblánként a sorszám és a kanonikus tartalom SHA-256 lenyomata, az árva rekordok, a sorozatok állapota és a telítettségi szabály eredménye minden boltra.
+- **Indok:** a sorszám nem veszi észre a megváltozott értéket, a kiválasztott lekérdezések pedig csak egy részt fednek le. Az ujjlenyomat ugyanazzal a kóddal készül helyben, közvetlen kapcsolaton és a backenden át is, így egyetlen összevetés mindhárom helyzetet igazolja.
+- **Korlát:** a teljes táblákat be kell olvasni, ami nagy adatbázisnál lassú. A mostani mérettel (kb. 200 ezer sor) néhány másodperc.
+
+### Egypéldányos adatbázis-csere
+
+- **Probléma:** a Render ingyenes adatbázisa 30 nap után lejár, és egy munkaterületen egyszerre csak egy lehet belőle.
+- **Lehetőségek:** (a) fizetős csomag, amely nem jár le; (b) új példány a régi mellett, majd átállás; (c) mentés, a régi törlése, új példány, visszaállítás.
+- **Választás:** (c).
+- **Indok:** (a) költséggel jár, és a feladat kizárja az automatikus fizetős váltást; (b) az ingyenes korlát miatt nem lehetséges. A (c) kockázatát az csökkenti, hogy a régi példány csak akkor törlődik, ha a mentést már sikerült helyben visszaállítani és ellenőrizni, és a törléshez külön jóváhagyás kell.
+- **Korlát:** a törlés és az új példány elkészülte között nincs élő adatbázis. Ha ekkor akad el a folyamat, csak a helyi mentés marad; ezt a `resume`, végső esetben a `restore` parancs kezeli. Közben a karbantartási mód miatt írás nem történik, így adat nem vész el.
 
 ## 6. Források, AI-használat, bővítések
 
-*Kidolgozás alatt.*
+### AI-használat
+
+- **Eszköz:** Claude Code (Anthropic).
+- **Mire:** kódírás, magyarázatok és a dokumentáció megfogalmazása.
+- **Ellenőrzés:** tesztek, `ruff`, CI, a felület kézi kipróbálása és a karbantartó program felhős próbája.
+- **Titkok:** jelszó, API-kulcs és adatbázis-cím nem került az AI-eszközhöz.
+
+### Források
+
+- A használt könyvtárak dokumentációja: FastAPI, Pydantic, SQLAlchemy 2, Streamlit, Altair, APScheduler, httpx, pytest.
+- Render API-referencia (adatbázis létrehozása, törlése, kapcsolódási adatok, környezeti változók, telepítés) és a PostgreSQL `pg_dump` / `pg_restore` leírása.
+- Az adatok a saját szimulátorból származnak (`backend/simulator/`, rögzített seed), valós személyes adat nincs.
+- Átvett minták: rétegzett felépítés (API, szolgáltatás, repository, domain), middleware az írástiltáshoz, függőség-befecskendezés a tesztelhetőséghez, idempotens upsert az importhoz.
+
+### Bővítések
+
+- élő létszám-nézet automatikus negyedórás importtal;
+- demográfiai bontás (nem és korcsoport);
+- időszakválasztó (nap, hét, hónap, negyedév) a részletes oldalakon.

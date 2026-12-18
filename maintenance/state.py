@@ -20,6 +20,7 @@ class RunState:
     started_at: str
     old_postgres_id: str
     reference_date: str
+    mode: str = "replace"
     planned_key: str | None = None
     status: str = "running"
     completed_steps: list[str] = field(default_factory=list)

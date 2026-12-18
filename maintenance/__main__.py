@@ -1,4 +1,4 @@
-"""Belépési pont: python -m maintenance check | run | replace | resume | backup | status."""
+"""A karbantartó program parancssori belépési pontja (python -m maintenance)."""
 
 import argparse
 import asyncio
@@ -100,6 +100,21 @@ async def resume(settings: MaintenanceSettings) -> bool:
             return await execute(Context(settings, render, backend, controller))
 
 
+async def restore_from_backup(settings: MaintenanceSettings, backup: Path) -> bool:
+    """Jóváhagyott visszaállítás ellenőrzött mentésből, ha a forrásadatbázis elérhetetlen."""
+    with RunLock(settings.lock_file):
+        controller = load_state(settings.state_file)
+        if controller.run is not None:
+            logger.warning("Félbeszakadt futás van, új nem indul; használd: resume")
+            return False
+        old_id = active_postgres_id(settings, controller) or ""
+        controller.run = new_run(
+            settings, old_id, f"visszaállítás mentésből ({backup.name})", "restore", str(backup)
+        )
+        async with render_client(settings) as render, backend_client(settings) as backend:
+            return await execute(Context(settings, render, backend, controller))
+
+
 async def run_scheduler(settings: MaintenanceSettings) -> None:
     """Ütemezett, ismétlődő ellenőrzés; csere csak jóváhagyott okból indul."""
     scheduler = AsyncIOScheduler(timezone=UTC)
@@ -157,10 +172,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m maintenance", description=__doc__)
     parser.add_argument(
         "command",
-        choices=["check", "run", "replace", "resume", "backup", "status"],
+        choices=["check", "run", "replace", "resume", "backup", "restore", "status"],
         help="check: egy ellenőrzés; run: ütemező; replace: ellenőrzés és szükség esetén csere; "
-        "resume: folytatás; backup: mentés és helyi próba; status: állapot",
+        "resume: folytatás; backup: mentés és helyi próba; restore: visszaállítás mentésből "
+        "(csak elérhetetlen forrásnál); status: állapot",
     )
+    parser.add_argument("--backup", type=Path, help="a mentésfájl útvonala (restore-hoz)")
     args = parser.parse_args()
     settings = get_maintenance_settings()
     setup_logging(settings)
@@ -178,6 +195,10 @@ def main() -> int:
             return 0 if asyncio.run(check_and_maybe_replace(settings, act=True)) else 1
         if args.command == "resume":
             return 0 if asyncio.run(resume(settings)) else 1
+        if args.command == "restore":
+            if args.backup is None:
+                parser.error("a restore-hoz kötelező a --backup")
+            return 0 if asyncio.run(restore_from_backup(settings, args.backup)) else 1
         return 0 if asyncio.run(backup_trial(settings)) else 1
     except KeyboardInterrupt:
         logger.info("Leállítva")

@@ -1,6 +1,7 @@
 """A csere eljárása lépésenként: minden lépés után tartós állapot, megszakítás után folytatható."""
 
 import asyncio
+import json
 import logging
 import os
 from collections.abc import Awaitable, Callable
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from maintenance.backend_client import BackendClient
-from maintenance.backup import create_backup, require_tools, restore_backup
+from maintenance.backup import create_backup, require_tools, restore_backup, validate_backup
 from maintenance.config import NEW_DB_PLAN, NEW_DB_REGION, NEW_DB_VERSION, MaintenanceSettings
 from maintenance.decision import Decision, decide, planned_key
 from maintenance.render_api import AuthError, ProviderError, RenderClient, UncertainError
@@ -109,7 +110,13 @@ async def check_once(
     return decision
 
 
-def new_run(settings: MaintenanceSettings, old_postgres_id: str, reason: str) -> RunState:
+def new_run(
+    settings: MaintenanceSettings,
+    old_postgres_id: str,
+    reason: str,
+    mode: str = "replace",
+    backup_path: str | None = None,
+) -> RunState:
     """Új futás: azonosító, ok, hivatkozási nap és az új példány előre rögzített neve."""
     now = datetime.now(UTC)
     run_id = f"{now:%Y%m%d-%H%M%S}"
@@ -119,8 +126,12 @@ def new_run(settings: MaintenanceSettings, old_postgres_id: str, reason: str) ->
         started_at=now.isoformat(),
         old_postgres_id=old_postgres_id,
         reference_date=(now.date() - timedelta(days=1)).isoformat(),
-        planned_key=planned_key(settings.maintenance_planned_at),
+        mode=mode,
+        planned_key=(
+            planned_key(settings.maintenance_planned_at) if mode == "replace" else None
+        ),
         new_postgres_name=f"{settings.maintenance_db_name_prefix}-{run_id}",
+        backup_path=backup_path,
     )
 
 
@@ -303,6 +314,9 @@ async def step_verify_local(ctx: Context) -> None:
 async def step_delete_old(ctx: Context) -> None:
     """A régi példány törlése (csak kifejezett jóváhagyással), majd a törlés megerősítése."""
     old_id = ctx.run.old_postgres_id
+    if ctx.run.mode == "restore" and await ctx.render.get_postgres(old_id) is None:
+        logger.info("A régi adatbázis már nem létezik, nincs mit törölni: %s", old_id)
+        return
     if ctx.settings.maintenance_delete_approved_id != old_id:
         raise WorkflowError("Nincs kifejezett törlési jóváhagyás ehhez az azonosítóhoz")
     deleted = await ctx.render.delete_postgres(old_id)
@@ -429,6 +443,86 @@ async def step_maintenance_off(ctx: Context) -> None:
     await _set_maintenance_mode(ctx, enabled=False)
 
 
+async def step_restore_preflight(ctx: Context) -> None:
+    """Visszaállítás mentésből: jóváhagyás, ellenőrzött mentés, és a forrás valóban elérhetetlen."""
+    run, settings = ctx.run, ctx.settings
+    missing = missing_settings(settings)
+    if missing:
+        raise WorkflowError("Hiányzó beállítások: " + ", ".join(missing))
+    path = Path(run.backup_path or "")
+    if settings.maintenance_restore_approved_backup != path.name:
+        raise WorkflowError(f"Nincs jóváhagyás a visszaállításra ebből a mentésből: {path.name}")
+    meta_path = path.with_suffix(".json")
+    if not path.is_file() or not meta_path.is_file():
+        raise WorkflowError(f"A mentés vagy a metaadat-fájlja nem található: {path.name}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    old = await ctx.render.get_postgres(run.old_postgres_id)
+    if old is not None and old.get("status") == "available":
+        raise WorkflowError(
+            "A forrásadatbázis elérhető; ilyenkor a szokásos csere kell (friss mentéssel)"
+        )
+    service = await ctx.render.get_service(settings.render_backend_service_id or "")
+    run.owner_id = (
+        ((old or {}).get("owner") or {}).get("id")
+        or service.get("ownerId")
+        or settings.render_owner_id
+    )
+    if not run.owner_id:
+        raise WorkflowError("A tulajdonos azonosítója nem állapítható meg")
+    run.ip_allow_list = [
+        {"cidrBlock": item["cidrBlock"], "description": item.get("description", "")}
+        for item in (old or {}).get("ipAllowList") or []
+    ] or [{"cidrBlock": "0.0.0.0/0", "description": "everywhere"}]
+    require_tools()
+    await asyncio.to_thread(validate_backup, path, meta.get("sha256"))
+    run.backup_sha256 = meta.get("sha256")
+    logger.warning(
+        "Visszaállítás mentésből: a mentés %s-kor készült (forrás: %s). Az azóta történt "
+        "változások hiányozni fognak. Forrás állapota: %s",
+        meta.get("created_at"),
+        meta.get("source_id"),
+        (old or {}).get("status", "nem létezik"),
+    )
+
+
+async def step_expected_from_backup(ctx: Context) -> None:
+    """A mentés helyi visszaállítása; a várt ujjlenyomat ebből a tartalomból készül."""
+    local_url = ctx.settings.local_verify_database_url
+    if local_url is None:
+        raise WorkflowError("Hiányzik a LOCAL_VERIFY_DATABASE_URL")
+    await asyncio.to_thread(
+        restore_backup,
+        Path(ctx.run.backup_path or ""),
+        local_url.get_secret_value(),
+        ctx.run.backup_sha256,
+    )
+    fingerprint = await asyncio.to_thread(
+        direct_fingerprint,
+        local_url.get_secret_value(),
+        date.fromisoformat(ctx.run.reference_date),
+    )
+    if not any(info["count"] for info in fingerprint.get("tables", {}).values()):
+        raise WorkflowError("A mentés üres adatbázist tartalmaz, nem folytatjuk")
+    ctx.run.expected_fingerprint = fingerprint
+    logger.info("Várt ujjlenyomat a mentésből (%s)", summary(fingerprint))
+
+
+RESTORE_STEPS: list[tuple[str, Callable[[Context], Awaitable[None]]]] = [
+    ("restore_preflight", step_restore_preflight),
+    ("maintenance_on", step_maintenance_on),
+    ("quiesce", step_quiesce),
+    ("expected_from_backup", step_expected_from_backup),
+    ("delete_old", step_delete_old),
+    ("create_new", step_create_new),
+    ("wait_new", step_wait_new),
+    ("restore_new", step_restore_new),
+    ("switch", step_switch),
+    ("verify_switch", step_verify_switch),
+    ("record_success", step_record_success),
+    ("maintenance_off", step_maintenance_off),
+]
+
+
 STEPS: list[tuple[str, Callable[[Context], Awaitable[None]]]] = [
     ("preflight", step_preflight),
     ("maintenance_on", step_maintenance_on),
@@ -468,7 +562,7 @@ async def execute(ctx: Context) -> bool:
     run.status, run.error = "running", None
     ctx.save()
     logger.info("Karbantartás %s: %s", run.run_id, run.reason)
-    for name, step in STEPS:
+    for name, step in RESTORE_STEPS if run.mode == "restore" else STEPS:
         if name in run.completed_steps:
             continue
         logger.info("Lépés indul: %s", name)
@@ -492,6 +586,7 @@ async def execute(ctx: Context) -> bool:
     ctx.controller.history.append(
         {
             "run_id": run.run_id,
+            "mode": run.mode,
             "reason": run.reason,
             "old_postgres_id": run.old_postgres_id,
             "new_postgres_id": run.new_postgres_id,

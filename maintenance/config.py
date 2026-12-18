@@ -32,6 +32,7 @@ class MaintenanceSettings(BaseSettings):
     maintenance_planned_at: datetime | None = None
     maintenance_approved_postgres_id: str | None = None
     maintenance_delete_approved_id: str | None = None
+    maintenance_restore_approved_backup: str | None = None
 
     maintenance_dir: Path = Path("maintenance_data")
     maintenance_db_name_prefix: str = "footfall-db"
