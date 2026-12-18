@@ -15,7 +15,7 @@ from maintenance.config import MaintenanceSettings
 from maintenance.decision import decide
 from maintenance.render_api import AuthError, ProviderError, QuotaError, RenderClient
 from maintenance.state import ControllerState, LockError, RunLock, RunState, load_state
-from maintenance.workflow import Context, check_once, step_create_new
+from maintenance.workflow import Context, check_once, failure_note, step_create_new
 
 NOW = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 OLD_ID = "dpg-old"
@@ -236,3 +236,11 @@ def test_state_survives_reload_and_lock_is_exclusive(tmp_path: Path) -> None:
                 pass
     assert not lock.exists()
     assert load_state(tmp_path / "nincs.json").run is None
+
+
+def test_failure_note_tells_what_changed_in_the_cloud() -> None:
+    """A hibaüzenet csak akkor állítja, hogy a karbantartás bekapcsolva marad, ha így van."""
+    assert "semmi nem változott" in failure_note("preflight", [])
+    assert "true lehet" in failure_note("maintenance_on", ["preflight"])
+    note = failure_note("restore_new", ["preflight", "maintenance_on", "backup"])
+    assert "bekapcsolva marad" in note and "mentés megmaradt" in note

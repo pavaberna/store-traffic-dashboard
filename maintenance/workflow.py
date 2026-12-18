@@ -217,6 +217,11 @@ async def step_preflight(ctx: Context) -> None:
     status = await ctx.backend.status()
     if not status.get("db_ok"):
         raise WorkflowError("A backend nem éri el az adatbázist, a csere nem indul")
+    current_mode = "true" if status.get("maintenance_mode") else "false"
+    await ctx.render.update_env_var(
+        settings.render_backend_service_id or "", "MAINTENANCE_MODE", current_mode
+    )
+    logger.info("A környezeti változók írási joga rendben (változatlan érték visszaírva)")
     logger.info(
         "Előellenőrzés rendben. Régi: %s (%s, %s, PostgreSQL %s). Új terv: %s, %s, "
         "PostgreSQL %s, név: %s",
@@ -442,6 +447,21 @@ STEPS: list[tuple[str, Callable[[Context], Awaitable[None]]]] = [
 ]
 
 
+def failure_note(step: str, completed: list[str]) -> str:
+    """Mi maradt a felhőben a megállás után (a hibaüzenet kiegészítése)."""
+    if step == "maintenance_on":
+        return (
+            "A MAINTENANCE_MODE a Renderen már true lehet, de az élő backend még nem fut "
+            "karbantartási módban; a resume-ig ne indíts telepítést."
+        )
+    if "maintenance_on" not in completed:
+        return "A felhőben semmi nem változott."
+    if "maintenance_off" in completed:
+        return "A karbantartási mód már ki van kapcsolva."
+    backup = " A mentés megmaradt." if "backup" in completed else ""
+    return "A karbantartási mód bekapcsolva marad." + backup
+
+
 async def execute(ctx: Context) -> bool:
     """A még hiányzó lépések futtatása sorrendben; hibánál megáll, az állapot megmarad."""
     run = ctx.run
@@ -458,10 +478,11 @@ async def execute(ctx: Context) -> bool:
             run.status, run.error = "failed", f"{name}: {exc}"
             ctx.save()
             logger.error(
-                "A karbantartás megállt a(z) %s lépésnél: %s. A karbantartási mód bekapcsolva "
-                "marad, a mentés és az állapot megmaradt. Folytatás: python -m maintenance resume",
+                "A karbantartás megállt a(z) %s lépésnél: %s. %s Az állapot megmaradt. "
+                "Folytatás: python -m maintenance resume",
                 name,
                 exc,
+                failure_note(name, run.completed_steps),
             )
             return False
         run.completed_steps.append(name)

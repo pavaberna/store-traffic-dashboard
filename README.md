@@ -345,7 +345,107 @@ A visszaállítás ellenőrzésére szolgál (`backend/domain/fingerprint.py`, `
 - az azonosítóképzés: a sorozatok következő értéke nagyobb-e a tábla legnagyobb `id`-jénél,
 - a telítettségi szabály eredményének lenyomata minden boltra, egy rögzített referencianapon.
 
-*A karbantartó vezérlő leírása kidolgozás alatt.*
+### Karbantartó vezérlő (`python -m maintenance`)
+
+Külön, a gépen futó program (`maintenance/`). Figyeli a felhős adatbázist, ment és visszaállít, és szükség esetén lecseréli az adatbázist a Render API-n keresztül. A Render ingyenes adatbázisa 30 nap után lejár, és egy munkaterületen egyszerre csak egy lehet belőle, ezért a csere „egypéldányos” úton történik: előbb mentés és helyi próba, aztán a régi törlése, végül az új létrehozása.
+
+| Parancs | Mit csinál |
+|---|---|
+| `python -m maintenance check` | egy ellenőrzés, csak lekérdez |
+| `python -m maintenance run` | ütemező: a beállított időközönként ellenőriz, és ha kell, cserél |
+| `python -m maintenance replace` | egy ellenőrzés, és ha a döntés csere, azonnal indítja |
+| `python -m maintenance resume` | félbeszakadt csere folytatása az első el nem végzett lépéstől |
+| `python -m maintenance backup` | mentés a felhős adatbázisról és próba-visszaállítás a helyi `footfall_verify`-ba |
+| `python -m maintenance status` | a tartós állapot kiírása |
+
+**Felépítés és paradigmák**
+
+| Modul | Szerep | Paradigma |
+|---|---|---|
+| `decision.py` | mikor kell és szabad cserélni (tervezett időpont, közeli lejárat, jóváhagyás) | funkcionális: tiszta függvények |
+| `render_api.py` | `RenderClient`: aszinkron `httpx` kliens, korlátos újrapróbálás, típusos hibák | objektumorientált |
+| `backend_client.py` | `BackendClient`: a belső végpontok hívása tokennel | objektumorientált |
+| `backup.py` | `pg_dump` / `pg_restore`, a mentésfájl ellenőrzése | procedurális |
+| `verify.py` | ujjlenyomat közvetlen kapcsolaton és összevetés | funkcionális |
+| `state.py` | tartós JSON-állapot és zárfájl | objektumorientált |
+| `workflow.py` | a csere lépései sorrendben, mindegyik után mentett állapottal | procedurális |
+| `__main__.py` | parancssor, `asyncio.run`, APScheduler `AsyncIOScheduler` | |
+
+**Döntés.** Csere csak akkor indul, ha van ok (elérkezett a `MAINTENANCE_PLANNED_AT` UTC-időpont, vagy a lejáratig kevesebb mint `MAINTENANCE_EXPIRY_WARNING_DAYS` nap van), az adatbázis állapota `available`, és az azonosítója megegyezik a `MAINTENANCE_APPROVED_POSTGRES_ID` előzetes jóváhagyással. Ha a szolgáltató nem érhető el, vagy üres választ ad, nincs csere. Egy teljesített tervezett időpont nem indít újabb cserét.
+
+**A csere lépései** (`workflow.py`, mindegyik után mentett állapot):
+
+1. `preflight`: beállítások, jogosultságok, `pg_dump`/`pg_restore`, mentési könyvtár, jóváhagyások, és az új példány kifejezett terve (free, frankfurt, PostgreSQL 16).
+2. `maintenance_on`: `MAINTENANCE_MODE=true` a Render API-n, telepítés, várakozás az élesítésre.
+3. `quiesce`: várakozás, amíg nincs futó írás és import.
+4. `expected_fingerprint`: a régi adatbázis ujjlenyomata a backenden át; ehhez mér minden későbbi ellenőrzés.
+5. `backup`: végső mentés (`pg_dump -Fc`), időbélyeggel és forrásazonosítóval.
+6. `verify_local`: visszaállítás a helyi ellenőrző adatbázisba ugyanazzal a függvénnyel, és ujjlenyomat-összevetés.
+7. `delete_old`: a régi példány törlése, csak a `MAINTENANCE_DELETE_APPROVED_ID` kifejezett jóváhagyással, majd a törlés megerősítése.
+8. `create_new`: új példány; az azonosító azonnal az állapotba kerül.
+9. `wait_new`: várakozás, amíg `available`.
+10. `restore_new`: visszaállítás az új példányba, ujjlenyomat-összevetés.
+11. `switch`: `DATABASE_URL` az új példány belső címére (a többi változó érintetlen), telepítés.
+12. `verify_switch`: ujjlenyomat a backenden át, próbaírás, és ellenőrzés, hogy a szokásos írás még 503.
+13. `record_success`: az új aktív példány és a teljesített kérés tartós rögzítése.
+14. `maintenance_off`: `MAINTENANCE_MODE=false`, telepítés.
+
+**Hibatűrés**
+
+- Egyszerre egy futás: a `maintenance_data/maintenance.lock` zárfájl.
+- A `429` és az `5xx` válaszokat, valamint a kapcsolati hibákat korlátozott számban, növekvő várakozással újrapróbálja. A `401`/`403` (jogosultság) és a kvótahiba azonnal megállít, és soha nem vezet magasabb csomagra.
+- A létrehozás nem ismételhető kérés. Ha közben szakad meg a kapcsolat, a program a futásazonosítót tartalmazó név és a szolgáltató állapota alapján megkeresi a példányt, és nem hoz létre másodikat.
+- Hiba esetén a karbantartási mód bekapcsolva marad, a mentés és az állapot (`maintenance_data/state.json`) megmarad, a napló pedig megmondja, mi változott a felhőben. Folytatás: `python -m maintenance resume`.
+- Titok nem kerül naplóba vagy állapotfájlba: a jelszót a `pg_dump` környezeti változóban kapja, a kapcsolódási címek csak memóriában vannak.
+
+**Beállítás.** A `.env.example` „Karbantartó vezérlő” része sorolja fel a változókat. A Render API-kulcsnak a következő jogok kellenek:
+- szolgáltatások olvasása;
+- környezeti változók olvasása és írása;
+- telepítések olvasása és indítása;
+- Postgres-példányok olvasása és írása;
+- kapcsolódási adatok olvasása.
+
+A környezeti változók írási jogát a `preflight` ellenőrzi; a telepítés indításának jogát nem lehet telepítés nélkül ellenőrizni.
+
+### A felhős csere próbája (2026-12-18)
+
+Tervezett időponttal (`MAINTENANCE_PLANNED_AT=2026-12-18T17:09:00Z`), 5 perces ellenőrzéssel. Útközben két megállás volt, mindkettő után `resume` folytatta:
+
+- **`maintenance_on`, 403:** az API-kulcsnak nem volt joga telepítést indítani. A jog megadása után folytatódott.
+- **`quiesce`, időtúllépés:** 8 import „running” állapotban ragadt, mert a Render a futásuk közben állította le a backendet. A program helyesen nem mentett. Javítás: a backend induláskor lezárja a bent maradt futó importokat (`close_interrupted_runs`).
+
+A napló kivonata (azonosítók rövidítve, az azonos várakozási sorok kihagyva):
+
+```
+16:58:36Z Ütemező elindult: ellenőrzés 5 percenként
+16:58:36Z Ellenőrzés (dpg-…régi): állapot=available, lejárat=2027-01-16T18:14:19Z -> nincs teendő
+17:13:36Z Ellenőrzés (dpg-…régi): állapot=available, lejárat=2027-01-16T18:14:19Z -> CSERE: tervezett karbantartás (2026-12-18T17:09:00+00:00)
+17:13:38Z Előellenőrzés rendben. Régi: dpg-…régi (free, frankfurt, PostgreSQL 16). Új terv: free, frankfurt, PostgreSQL 16, név: footfall-db-20261218-171336
+17:13:38Z ERROR A karbantartás megállt a(z) maintenance_on lépésnél: Render API: hiányzó jogosultság (403)
+17:30:38Z Folytatás: 20261218-171336, kész lépések: preflight
+17:35:39Z Telepítés élő, karbantartási mód: be
+17:35:39Z Írások: 0, futó importok: 8
+17:40:43Z ERROR A karbantartás megállt a(z) quiesce lépésnél: Időtúllépés: a futó írások befejeződése (300 mp)
+17:51:14Z Folytatás: 20261218-171336, kész lépések: preflight, maintenance_on
+17:51:14Z Írások: 0, futó importok: 0
+17:51:23Z Várt ujjlenyomat rögzítve (maintenance_probe=0, store=3, device=4, import_run=94, traffic_record=36216, traffic_demographic=170069)
+17:51:28Z Mentés kész: 20261218T175124Z_dpg-…régi.dump (1236646 bájt)
+17:51:31Z Helyi próba-visszaállítás: egyezik (… traffic_record=36216, traffic_demographic=170069)
+17:51:32Z A régi adatbázis törlése megerősítve: dpg-…régi
+17:51:35Z Új adatbázis létrehozva: dpg-…új (footfall-db-20261218-171336)
+17:52:19Z Új adatbázis állapota: available
+17:52:32Z Új példány: egyezik (… traffic_record=36216, traffic_demographic=170069)
+17:52:33Z DATABASE_URL átállítva az új példányra: dpg-…új
+17:54:07Z Telepítés élő, karbantartási mód: be
+17:54:18Z Backend az új példányon: egyezik (… traffic_record=36216, traffic_demographic=170069)
+17:54:18Z Próbaírás rendben: 20261218-171336
+17:54:18Z A szokásos írások továbbra is tiltva (503)
+17:54:18Z Sikeres csere rögzítve: dpg-…régi -> dpg-…új
+17:55:43Z Telepítés élő, karbantartási mód: ki
+17:55:43Z Karbantartás sikeresen befejeződött: 20261218-171336
+```
+
+A csere tényleges ideje (a mentéstől a karbantartás kikapcsolásáig) kb. 4,5 perc volt.
 
 ## 4. Ellenőrzések
 
@@ -364,7 +464,8 @@ Az adatbázisos tesztekhez külön tesztadatbázis kell (`TEST_DATABASE_URL` a `
 | `test_simulator.py` | egység + API, paraméterezett | determinizmus, nyitvatartás, a demográfia összege, hibás kérések, jövőbeli sáv nincs |
 | `test_counter_client.py` | egység, paraméterezett | újrapróbálkozás 5xx-nél, nincs újrapróbálkozás 4xx-nél, végső hiba |
 | `test_api_integration.py` | integráció | `TestClient` → valódi API és SQLAlchemy-kód → tesztadatbázis. Csak a kamerarendszer helyettesített (`httpx.MockTransport`). Ellenőrzi: import → sorok az adatbázisban → az ismételt import nem duplikál → a telítettség megegyezik a kézzel számolttal; a kapacitás módosítása; kamerahiba → 502 és `failed` import; 404; napi összefoglaló, adattartomány és heti bontás |
-| `test_auto_import.py` | egység + integráció, paraméterezett | nyitvatartás (zárás utáni fél óra is), a mai import bekerül és nem duplikál, zárt boltra nincs import, karbantartás alatt kimarad |
+| `test_auto_import.py` | egység + integráció, paraméterezett | nyitvatartás (zárás utáni fél óra is), a mai import bekerül és nem duplikál, zárt boltra nincs import, karbantartás alatt kimarad, induláskor a megszakadt importok lezárulnak |
+| `test_maintenance_controller.py` | egység, helyettesített Render API (`httpx.MockTransport`) | átmeneti szolgáltatói hiba újrapróbálása, korlátos próbálkozás, jogosultsági és kvótahiba azonnal megáll, kapcsolati hiba nem indít cserét, döntési szabályok, hiányzó, sérült és olvashatatlan mentés, jelszó nem a parancssorban, megszakadt létrehozás után nincs második példány, zár és állapot |
 
 ### Folyamatos integráció (GitHub Actions)
 
